@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pythagoras Project - CIS
 // @namespace    https://torn.com/
-// @version      3.4.3
+// @version      3.4.5
 // @downloadURL  https://update.greasyfork.org/scripts/580933/Pythagoras%20Project%20-%20CIS.user.js
 // @updateURL    https://update.greasyfork.org/scripts/580933/Pythagoras%20Project%20-%20CIS.meta.js
 // @description  Company Intelligence System for Torn company training, staff, analytics, and local reporting.
@@ -55,7 +55,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     ownerUserId: '4022159',
     testimonialThreadId: '16558556',
     testimonialThreadUrl: 'https://www.torn.com/forums.php#/p=threads&f=67&t=16558556&b=0&a=0',
-    version: '3.4.3',
+    version: '3.4.5',
     greasyForkScriptId: 580933,
     greasyForkApiUrl: 'https://api.greasyfork.org/en/scripts/580933.json',
     greasyForkPageUrl: 'https://greasyfork.org/en/scripts/580933-pythagoras-project-cis',
@@ -1805,6 +1805,32 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     },
     mergeEmployeeDailyHistory(base, extra) {
       return Store.normaliseEmployeeDailyHistory([].concat(Array.isArray(base) ? base : [], Array.isArray(extra) ? extra : []));
+    },
+    employeeDailySnapshotIndexes: new WeakMap(),
+    latestEmployeeDailySnapshot(history, userId, nameKey, efficiency) {
+      if (!Array.isArray(history) || !history.length || (!userId && !nameKey)) return null;
+      // Workspace loads and employee refreshes replace the history array.
+      let indexes = Store.employeeDailySnapshotIndexes.get(history);
+      if (!indexes) {
+        const byId = new Map();
+        const byName = new Map();
+        const remember = (index, key, candidate) => {
+          const previous = index.get(key);
+          if (!previous || candidate.observedAt > previous.observedAt) index.set(key, candidate);
+        };
+        for (const row of Store.normaliseEmployeeDailyHistory(history)) {
+          const total = Utils.num(row.efficiency, null);
+          if (total === null) continue;
+          const candidate = { row, observedAt: Utils.dateTimestamp(row.observedAt) };
+          remember(byId, `${row.userId}:${total}`, candidate);
+          const username = Company.nameKey(row.username);
+          if (username) remember(byName, `${username}:${total}`, candidate);
+        }
+        indexes = { byId, byName };
+        Store.employeeDailySnapshotIndexes.set(history, indexes);
+      }
+      const match = userId ? indexes.byId.get(`${userId}:${efficiency}`) : indexes.byName.get(`${nameKey}:${efficiency}`);
+      return match ? match.row : null;
     },
     stockSettingKey(value) {
       return String(value || '').trim();
@@ -5688,7 +5714,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       const mode = Planner.sponsoredRiskMode(state);
       if (mode === 'balance') {
         const effectiveness = typeof UI !== 'undefined' && UI.personEffectiveness
-          ? UI.personEffectiveness(person || {})
+          ? UI.personEffectiveness(person || {}, state)
           : Company.effectiveness(person || {});
         const details = effectiveness && effectiveness.details && typeof effectiveness.details === 'object' ? effectiveness.details : {};
         const hasOwn = (key) => Object.prototype.hasOwnProperty.call(details, key) && Number.isFinite(Utils.num(details[key], null));
@@ -7989,7 +8015,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       UI.scheduleActivityDismiss({ kind: 'startup' }, 4200);
     },
 
-    prepareStartupState(state) {
+    prepareStartupState(state, useSavedPlanner = false) {
       if (!state) return false;
       const standalonePopup = UI.isStandalonePopup();
       state.ui.minimized = !standalonePopup && state.ui.startMinimized === true;
@@ -8004,7 +8030,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       Company.removeDirectorsFromStaff(state);
       Ledger.prepare(state);
       Company.syncTrainingSetup(state);
-      Planner.build(state);
+      if (!useSavedPlanner || !(state.planner.days || []).length) Planner.build(state);
       return standalonePopup;
     },
 
@@ -8024,7 +8050,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         {
           onCachedState(cachedState) {
             UI.state = cachedState;
-            UI.prepareStartupState(UI.state);
+            UI.prepareStartupState(UI.state, true);
             UI.render(UI.root, document);
             cachedDashboardOpened = true;
             UI.startupStep('cache', 'Cached dashboard ready; checking current access in the background', 'done', 20);
@@ -10322,7 +10348,11 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     balanceStaffPool() {
       const profile = UI.state.company.profile || {};
       const directorId = profile.directorId || UI.state.settings.userId || '';
-      const snapshots = Store.normaliseEmployeeDailyHistory(UI.state.staff.efficiencyHistory || []);
+      const snapshots = new Map();
+      for (const row of Store.normaliseEmployeeDailyHistory(UI.state.staff.efficiencyHistory || [])) {
+        if (!snapshots.has(row.userId)) snapshots.set(row.userId, []);
+        snapshots.get(row.userId).push(row);
+      }
       const coverage = UI.state.company.staffLogSync && UI.state.company.staffLogSync.wageHistory || {};
       const covered = coverage.complete === true && coverage.companyId === String(UI.state.settings.companyId || profile.id || '') && coverage.userId === String(UI.state.settings.userId || '');
       return Company.staffEmployees(Company.dedupePeople([]
@@ -10334,6 +10364,9 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
             : [];
           const wage = Utils.num(person && person.wage, 0);
           const wageKnown = !!(person && person.wageFromApi);
+          const wageObservedAt = person.currentRosterObservedAt || '';
+          const observations = (snapshots.get(String(person.id || person.userId || '')) || []).slice();
+          if (wageKnown && wageObservedAt) observations.push({ observedAt: wageObservedAt, wage });
           const startTs = Utils.dateTimestamp(UI.personHireValue(person) || Company.employmentStart(person));
           const storedLeftTs = Utils.dateTimestamp(UI.personLeftValue(person) || person && (person.leftDate || person.leftTimestamp));
           const exactLeftTs = Timeline.personEventTimestamp(UI.state, person, ['left', 'fired'], 'last');
@@ -10344,12 +10377,32 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
             _balanceExactLeftTs: usableExactLeftTs,
             _balanceWage: wageKnown ? wage : 0,
             _balanceWageKnown: wageKnown,
-            _balanceWageObservedAt: person.currentRosterObservedAt || '',
-            _balanceWageSnapshots: snapshots.filter((row) => row.userId === String(person.id || person.userId || '')),
+            _balanceWageObservedAt: wageObservedAt,
+            _balanceWageObservations: UI.indexBalanceWageObservations(observations),
             _balanceWageHistoryThrough: covered ? Utils.num(coverage.through, 0) : 0,
             _balanceWageHistory: wageHistory
           });
         });
+    },
+    indexBalanceWageObservations(rows) {
+      const byClosingDate = new Map();
+      const byCompanyDay = new Map();
+      const add = (index, day, row) => {
+        if (!index.has(day)) index.set(day, []);
+        index.get(day).push(row);
+      };
+      for (const row of rows) {
+        const observed = Utils.dateTimestamp(row.observedAt);
+        const wage = Utils.num(row.wage, null);
+        if (!observed || wage === null || Utils.tctCalculationInProgress(observed * 1000)) continue;
+        const calendarDate = Utils.dayKey(observed);
+        const companyDay = Utils.tctCompanyDayKey(observed * 1000);
+        const observation = { observed, wage, calendarDate };
+        add(byCompanyDay, companyDay, observation);
+        add(byClosingDate, companyDay, observation);
+        if (companyDay !== calendarDate) add(byClosingDate, calendarDate, observation);
+      }
+      return { byClosingDate, byCompanyDay };
     },
     balancePersonActiveOn(person, date) {
       const dayEnd = Utils.dateTimestamp(`${date}T18:10:00Z`);
@@ -10359,7 +10412,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       if (left && left < dayEnd) return false;
       return true;
     },
-    balancePersonWageAcrossSingleMissedDay(person, date, history, observations) {
+    balancePersonWageAcrossSingleMissedDay(person, date, history) {
       // Bridge only one missing company day, using matching per-employee
       // observations on both sides and wage logs that cover the later one.
       const at = Utils.dateTimestamp(`${date}T18:10:00Z`);
@@ -10369,14 +10422,13 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       const nextDay = Utils.addDays(date, 1);
       let previous = null;
       let next = null;
-      (observations || []).forEach((row) => {
-        const observed = Utils.dateTimestamp(row && row.observedAt);
-        const wage = Utils.num(row && row.wage, null);
-        if (!observed || wage === null || Utils.tctCalculationInProgress(observed * 1000)) return;
-        const companyDay = Utils.tctCompanyDayKey(observed * 1000);
-        if (observed < at && companyDay === previousDay && (!previous || observed > previous.observed)) previous = { observed, wage };
-        if (observed >= at && companyDay === nextDay && (!next || observed < next.observed)) next = { observed, wage };
-      });
+      const byCompanyDay = person._balanceWageObservations.byCompanyDay;
+      for (const row of byCompanyDay.get(previousDay) || []) {
+        if (row.observed < at && (!previous || row.observed > previous.observed)) previous = row;
+      }
+      for (const row of byCompanyDay.get(nextDay) || []) {
+        if (row.observed >= at && (!next || row.observed < next.observed)) next = row;
+      }
       if (!previous) return null;
       const started = Utils.num(person && person._balanceStartTs, 0);
       const left = Utils.num(person && person._balanceLeftTs, 0);
@@ -10433,15 +10485,12 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       // Observations establish their company day. A same-calendar-day sync
       // after closing can also recover that closing wage when logs cover the
       // observation: undo every subsequent change instead of using tomorrow's pay.
-      const observations = (person._balanceWageSnapshots || []).slice();
-      if (person._balanceWageKnown && person._balanceWageObservedAt) observations.push({ observedAt: person._balanceWageObservedAt, wage: person._balanceWage });
-      observations.forEach((row) => {
-        const observed = Utils.dateTimestamp(row.observedAt);
-        if (row.wage !== null && row.wage !== undefined && observed && observed < at && observed >= evidenceAt && Utils.tctCompanyDayKey(new Date(observed * 1000)) === date && !Utils.tctCalculationInProgress(new Date(observed * 1000))) {
-          wage = Utils.num(row.wage, null);
+      (person._balanceWageObservations.byClosingDate.get(date) || []).forEach(({ observed, wage: observedWage, calendarDate }) => {
+        if (observed < at && observed >= evidenceAt) {
+          wage = observedWage;
           evidenceAt = observed;
-        } else if (row.wage !== null && row.wage !== undefined && observed >= at && through >= observed && Utils.dayKey(observed) === date) {
-          let closingWage = Utils.num(row.wage, null);
+        } else if (observed >= at && through >= observed && calendarDate === date) {
+          let closingWage = observedWage;
           const laterChanges = history.filter((change) => {
             const changed = Utils.dateTimestamp(change.at);
             return changed >= at && changed <= observed;
@@ -10456,7 +10505,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
           wage = closingWage;
         }
       });
-      if (wage === null) wage = UI.balancePersonWageAcrossSingleMissedDay(person, date, history, observations);
+      if (wage === null) wage = UI.balancePersonWageAcrossSingleMissedDay(person, date, history);
       return wage;
     },
     dailyWageTotalOn(date, context, options) {
@@ -12377,20 +12426,13 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     personStatValue(value) {
       return UI.personReadonlyValue(Utils.esc(Utils.formatNumber(value || 0)));
     },
-    personEffectiveness(person) {
+    personEffectiveness(person, state = UI.state) {
       const current = Company.effectiveness(person || {});
       const total = Utils.num(current.total, Utils.num(person && (person.efficiency || person.employeeEfficiency), 0));
       const details = Object.assign({}, current.details || {});
       const userId = String(person && (person.id || person.userId || person.playerId) || '').trim();
       const nameKey = Company.nameKey(person && (person.name || person.playerName || person.username));
-      const matching = Store.normaliseEmployeeDailyHistory(UI.state.staff.efficiencyHistory || [])
-        .filter((row) => {
-          const samePerson = userId
-            ? String(row.userId || '').trim() === userId
-            : nameKey && Company.nameKey(row.username) === nameKey;
-          return samePerson && Utils.num(row.efficiency, null) === total;
-        })
-        .sort((a, b) => Utils.dateTimestamp(b.observedAt) - Utils.dateTimestamp(a.observedAt))[0];
+      const matching = Store.latestEmployeeDailySnapshot(state && state.staff && state.staff.efficiencyHistory, userId, nameKey, total);
       if (matching) {
         [
           ['working_stats', 'workingStats'],
@@ -17821,12 +17863,12 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       return true;
     },
 
-    applyNewsIncoming(incoming) {
+    applyNewsIncoming(incoming, options) {
       UI.state.staff.timeline = Timeline.reclassify(Timeline.mergeTimeline(UI.state.staff.timeline, incoming));
       Timeline.rebuildPeople(UI.state);
       UI.state.analytics.weeks = Timeline.analyticsFromEvents(UI.state.staff.timeline, UI.state);
       Ledger.syncTrainingLog(UI.state);
-      Planner.build(UI.state);
+      if (!(options && options.deferPlanner)) Planner.build(UI.state);
       if (incoming.length) {
         const timestamps = incoming.map((event) => Utils.int(event.timestamp, 0)).filter(Boolean);
         if (timestamps.length) {
@@ -17978,13 +18020,17 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       if (UI.apiKeyMissing()) return { ok: false, message: 'Add an API key first.' };
       const state = UI.state;
       const scope = `${state.settings.companyId}:${state.settings.userId}`;
+      const workspaceMatches = () => UI.state === state && `${state.settings.companyId}:${state.settings.userId}` === scope;
       if (!embedded) UI.beginSync(syncId, 'Sync staff history');
       try {
         UI.syncStep(syncId, 'Requesting Torn logs: Training, Wage change, and Role change.', 20);
         const data = await ApiClient.companyLog('6263,6265,6267', UI.state.settings.apiKey, { sort: 'DESC', limit: 100 });
-        if (UI.state !== state || `${state.settings.companyId}:${state.settings.userId}` !== scope) throw new Error('Company or account changed during staff sync.');
+        if (!workspaceMatches()) throw new Error('Company or account changed during staff sync.');
         if (!data || data.error || !data.log || typeof data.log !== 'object') throw new Error('Torn did not return staff logs. Existing history was kept.');
         const wageHistory = await UI.fetchCompanyWageHistory({ syncId });
+        UI.syncStep(syncId, 'Reconciling staff training, hire, role, and wage logs.', 80);
+        await Utils.yieldTask();
+        if (!workspaceMatches()) throw new Error('Company or account changed during staff sync.');
         const actions = Timeline.staffActionsFromUserLog(data, {}, UI.state).filter((action) => action.type !== 'wage_change')
           .concat(wageHistory.actions).sort((a, b) => a.timestamp - b.timestamp);
         const people = [].concat(UI.state.staff.current || [], UI.state.staff.past || []);
@@ -18004,9 +18050,8 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         grouped.forEach((memberActions, id) => {
           const person = byId.get(id);
           const updates = {};
-          const training = Timeline.trainingRowsFromStaffActions(memberActions, person, UI.state);
+          const training = Timeline.trainingRowsFromStaffActions(memberActions, person);
           if (training.length) {
-            UI.state.trainingLog = Timeline.mergeTrainingRows((UI.state.trainingLog || []).concat(training), UI.state);
             exactTrainingRows.push(...training);
             trainingRows += training.reduce((sum, row) => sum + Utils.int(row.count, 0), 0);
           }
@@ -18033,17 +18078,24 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
             UI.updateProfileEmployeeByKey(id, updates);
           }
         });
-        const exactTrainingEvents = exactTrainingRows.flatMap((row) => Timeline.eventsFromExactTrainingRow(row));
+        const repairedTrainingRows = exactTrainingRows.length ? Timeline.repairTrainingPositions(exactTrainingRows, UI.state) : [];
+        if (repairedTrainingRows.length) {
+          UI.state.trainingLog = Timeline.mergeTrainingRows((UI.state.trainingLog || []).concat(repairedTrainingRows), UI.state);
+        }
+        const exactTrainingEvents = repairedTrainingRows.flatMap((row) => Timeline.eventsFromExactTrainingRow(row));
         UI.state.staff.timeline = Timeline.mergeTimeline(UI.state.staff.timeline || [], exactTrainingEvents);
         Ledger.syncTrainingLog(UI.state);
-        Planner.build(UI.state);
+        if (!opts.deferPlanner) Planner.build(UI.state);
         UI.state.company.staffLogSync = Object.assign({}, UI.state.company.staffLogSync || {}, {
           lastSynced: Utils.nowIso(), fetched: actions.length, pages: 1 + wageHistory.coverage.pages,
           trainingRows, wageChanges, roleChanges, joins, wageHistory: wageHistory.coverage, lastError: ''
         });
+        UI.syncStep(syncId, 'Recalculating historical operating costs.', 82);
+        await Utils.yieldTask();
+        if (!workspaceMatches()) throw new Error('Company or account changed during staff sync.');
         UI.captureOperatingCostHistory('hire-wage-history-sync');
         Store.save(UI.state);
-        Store.updateSyncCache(UI.state, ['business', 'employees', 'trainingLog', 'planner']);
+        Store.updateSyncCache(UI.state, opts.deferPlanner ? ['business', 'employees', 'trainingLog'] : ['business', 'employees', 'trainingLog', 'planner']);
         if (!opts.deferUpload) await UI.uploadSyncState(syncId, { business: true, staff: true, events: exactTrainingEvents, reports: UI.reportDailyRows().filter((row) => row.hasReport) });
         const message = `Staff history synced: ${joins} joins, ${wageChanges} wage changes across ${wageHistory.coverage.pages} hire/wage pages; ${trainingRows} training actions and ${roleChanges} role changes from the latest staff page. All available hire/wage pages retrieved; existing history merged. Logs unavailable to this account can still leave gaps.`;
         if (!embedded) {
@@ -18052,7 +18104,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         }
         return { ok: true, message, fetched: actions.length, trainingRows, wageChanges, roleChanges, events: exactTrainingEvents };
       } catch (error) {
-        if (UI.state === state && `${state.settings.companyId}:${state.settings.userId}` === scope) state.company.staffLogSync = Object.assign({}, state.company.staffLogSync || {}, { lastError: error.message || String(error) });
+        if (workspaceMatches()) state.company.staffLogSync = Object.assign({}, state.company.staffLogSync || {}, { lastError: error.message || String(error) });
         if (!embedded) {
           UI.failSync(syncId, error);
           UI.toast(error.message);
@@ -18061,9 +18113,17 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       }
     },
 
+    rebuildSyncPlanner(queueSettingsChanged, hasLiveBusiness) {
+      Planner.build(UI.state);
+      if (hasLiveBusiness || queueSettingsChanged) {
+        const queue = UI.prepareTrainingQueue({ force: true });
+        if (!queue && queueSettingsChanged) UI.state.planner.trainingQueue = null;
+      }
+    },
+
     async syncAll() {
       const syncId = 'sync-all';
-      UI.saveSettings({ silent: true });
+      const queueSettingsChanged = UI.saveSettings({ silent: true, deferPlanner: true });
       UI.readStockSettings(UI.currentRoot());
       if (UI.apiKeyMissing()) {
         const message = 'Add an API key first.';
@@ -18071,6 +18131,9 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         return { ok: false, message };
       }
       UI.beginSync(syncId, 'Sync all');
+      const batch = { embedded: true, syncId, deferPlanner: true, deferUpload: true };
+      let businessResult;
+      let plannerPending = true;
       try {
         UI.syncStep(syncId, 'Using the verified current-company workspace.', 5);
         Company.dedupeStaff(UI.state);
@@ -18078,21 +18141,41 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         Ledger.prepare(UI.state);
 
         UI.syncStep(syncId, 'Refreshing business, employees, stock, and operating costs.', 15);
-        const businessResult = await UI.syncBusiness();
+        businessResult = await UI.syncBusiness(batch);
         if (!businessResult || !businessResult.ok) throw new Error(businessResult && businessResult.message || 'Business sync did not complete.');
 
-        UI.syncStep(syncId, 'Refreshing latest company news and reports.', 55);
-        const newsResult = await UI.syncNews();
-        if (!newsResult || !newsResult.ok) throw new Error(newsResult && newsResult.message || 'Company news sync did not complete.');
+        UI.syncStep(syncId, 'Refreshing latest company news and reports.', 60);
+        const newsResult = await UI.syncNews(batch);
+        if (!newsResult || !newsResult.ok) {
+          await UI.uploadSyncState(syncId, { business: true, staff: UI.staffPayloadForApi({ dailyHistory: businessResult.dailyHistory }), stock: true });
+          throw new Error(newsResult && newsResult.message || 'Company news sync did not complete.');
+        }
 
         UI.syncStep(syncId, 'Refreshing exact training, wage, and role history.', 78);
-        const staffHistoryResult = await UI.syncCompanyStaffLogs();
+        const staffHistoryResult = await UI.syncCompanyStaffLogs(batch);
         const warnings = [];
-        if (!staffHistoryResult || !staffHistoryResult.ok) warnings.push(staffHistoryResult && staffHistoryResult.message || 'Staff history was unavailable for this key.');
+        if (!staffHistoryResult || !staffHistoryResult.ok) {
+          warnings.push(staffHistoryResult && staffHistoryResult.message || 'Staff history was unavailable for this key.');
+          UI.captureOperatingCostHistory('news-sync');
+        }
         if (businessResult.partial) warnings.push('Some optional operating-cost history was unavailable.');
 
+        UI.syncStep(syncId, 'Updating the training planner.', 94);
+        await Utils.yieldTask();
+        plannerPending = false;
+        UI.rebuildSyncPlanner(queueSettingsChanged, true);
         Store.save(UI.state);
-        Store.updateSyncCache(UI.state, ['business', 'employees', 'stock', 'news', 'trainingLog']);
+        Store.updateSyncCache(UI.state, ['business', 'employees', 'stock', 'news', 'trainingLog', 'planner']);
+        UI.syncStep(syncId, 'Preparing the consolidated API upload.', 95);
+        await Utils.yieldTask();
+        const newsEvents = newsResult.events || [];
+        await UI.uploadSyncState(syncId, {
+          business: true,
+          staff: UI.staffPayloadForApi({ dailyHistory: businessResult.dailyHistory }),
+          stock: true,
+          events: newsEvents.concat(staffHistoryResult && staffHistoryResult.ok ? staffHistoryResult.events || [] : []),
+          reports: UI.reportsFromEventsForApi(newsEvents).concat(UI.reportDailyRows().filter((row) => row.hasReport))
+        });
         const message = warnings.length
           ? `Sync all completed with warnings. ${warnings.join(' ')}`
           : 'Sync all complete.';
@@ -18100,6 +18183,14 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         UI.finishSync(syncId, message, { warning: warnings.length > 0 });
         return { ok: true, partial: warnings.length > 0, message, business: businessResult, news: newsResult, staffHistory: staffHistoryResult };
       } catch (error) {
+        if (plannerPending) {
+          try {
+            UI.rebuildSyncPlanner(queueSettingsChanged, !!(businessResult && businessResult.ok));
+            Store.updateSyncCache(UI.state, 'planner');
+          } catch (plannerError) {
+            console.warn('[Pythagoras Project - CIS] Could not refresh the planner after Sync all stopped.', plannerError);
+          }
+        }
         UI.failSync(syncId, error);
         UI.toast(error.message);
         return { ok: false, message: error && error.message ? error.message : String(error) };
@@ -18108,13 +18199,19 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
 
     async smartSync() {
       const syncId = 'smart-sync';
-      UI.saveSettings({ silent: true });
+      const queueSettingsChanged = UI.saveSettings({ silent: true, deferPlanner: true });
       UI.readStockSettings(UI.currentRoot());
       if (UI.apiKeyMissing()) {
         UI.toast('Add an API key first.');
         return;
       }
       UI.beginSync(syncId, 'Daily sync');
+      let needsPlanner = true;
+      let hasLiveBusiness = false;
+      const refreshPlanner = () => {
+        needsPlanner = false;
+        UI.rebuildSyncPlanner(queueSettingsChanged, hasLiveBusiness);
+      };
       try {
         UI.syncStep(syncId, 'Using the verified current-company workspace.', 8);
         Company.dedupeStaff(UI.state);
@@ -18127,7 +18224,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         const delta = UI.latestNewsDelta(incoming);
         if (delta.length) {
           UI.syncStep(syncId, `Found ${delta.length} new company news entr${delta.length === 1 ? 'y' : 'ies'}.`, 44);
-          UI.applyNewsIncoming(delta);
+          UI.applyNewsIncoming(delta, { deferPlanner: true });
           Store.save(UI.state);
           Store.updateSyncCache(UI.state, ['news', 'trainingLog']);
         } else {
@@ -18144,29 +18241,34 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         // A 24-hour notification freshness window must never suppress their
         // refresh during an explicit Daily sync.
         UI.syncStep(syncId, 'Refreshing live business, employees, stock, and operating costs.', 52);
-        const businessResult = await UI.syncBusiness({ embedded: true, syncId, deferUpload: true });
+        const businessResult = await UI.syncBusiness({ embedded: true, syncId, deferUpload: true, deferPlanner: true });
         if (!businessResult || !businessResult.ok) throw new Error(businessResult && businessResult.message || 'Business sync did not complete.');
+        hasLiveBusiness = true;
         employeeDailyHistory = businessResult.dailyHistory || [];
         restockResult = businessResult.restocks || null;
         if (businessResult.partial) warnings.push('Some optional operating-cost history was unavailable.');
 
         UI.syncStep(syncId, 'Refreshing exact training, wage, role, and hire history.', 90);
-        const staffHistoryResult = await UI.syncCompanyStaffLogs({ embedded: true, syncId, deferUpload: true });
+        const staffHistoryResult = await UI.syncCompanyStaffLogs({ embedded: true, syncId, deferUpload: true, deferPlanner: true });
         if (!staffHistoryResult || !staffHistoryResult.ok) warnings.push(staffHistoryResult && staffHistoryResult.message || 'Staff history was unavailable for this key.');
 
         UI.syncStep(syncId, 'Refreshing training-order purchase history.', 93);
-        const trainingOrderHistoryResult = await UI.importTrainingOrdersFromLog({ embedded: true, syncId });
+        const trainingOrderHistoryResult = await UI.importTrainingOrdersFromLog({ embedded: true, syncId, deferPlanner: true });
         if (!trainingOrderHistoryResult || !trainingOrderHistoryResult.ok) {
           warnings.push(trainingOrderHistoryResult && trainingOrderHistoryResult.message || 'Training order history was unavailable for this key.');
         }
 
+        UI.syncStep(syncId, 'Updating the training planner.', 94);
+        await Utils.yieldTask();
+        refreshPlanner();
+
         // Collect every Torn source before publishing one coherent workspace
         // snapshot. This keeps new staff-history and restock data in the same
         // API update as the news and reports that depend on them.
-        UI.syncStep(syncId, 'Preparing the consolidated API upload.', 84);
+        UI.syncStep(syncId, 'Preparing the consolidated API upload.', 95);
         await Utils.yieldTask();
         Store.save(UI.state);
-        Store.updateSyncCache(UI.state, ['business', 'employees', 'stock', 'news', 'trainingLog']);
+        Store.updateSyncCache(UI.state, ['business', 'employees', 'stock', 'news', 'trainingLog', 'planner']);
         await UI.uploadSyncState(syncId, {
           business: true,
           staff: UI.staffPayloadForApi({ dailyHistory: employeeDailyHistory }),
@@ -18190,6 +18292,14 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         UI.finishSync(syncId, message, { warning: warnings.length > 0 });
         return { ok: true, partial: warnings.length > 0, message, restocks: restockResult, dailyHistory: employeeDailyHistory, staffHistory: staffHistoryResult, trainingOrders: trainingOrderHistoryResult };
       } catch (error) {
+        if (needsPlanner) {
+          try {
+            refreshPlanner();
+            Store.updateSyncCache(UI.state, 'planner');
+          } catch (plannerError) {
+            console.warn('[Pythagoras Project - CIS] Could not refresh the planner after Daily sync stopped.', plannerError);
+          }
+        }
         UI.failSync(syncId, error);
         UI.toast(error.message);
         return { ok: false, message: error && error.message ? error.message : String(error) };
@@ -18677,9 +18787,9 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
           }
           return { ok: true, message, pages: history.pages, changed: false };
         }
-        UI.syncStep(syncId, 'Updating the training planner.', 83);
+        UI.syncStep(syncId, importOpts.deferPlanner ? 'Saving reconciled training orders.' : 'Updating the training planner.', 83);
         await Utils.yieldTask();
-        Planner.build(UI.state);
+        if (!importOpts.deferPlanner) Planner.build(UI.state);
         UI.recordLedgerPending();
         Store.save(UI.state);
         await UI.uploadLedgerCloudSave({ syncId, strict: true });
@@ -18714,12 +18824,17 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
 
     async syncPastStaff() {
       const syncId = 'past-staff';
+      const state = UI.state;
       UI.beginSync(syncId, 'Sync past staff');
       try {
         UI.syncStep(syncId, 'Reclassifying stored company timeline.', 25);
-        UI.state.staff.timeline = Timeline.reclassify(UI.state.staff.timeline);
+        const timeline = await Timeline.reclassifyAsync(state.staff.timeline);
+        if (UI.state !== state) throw new Error('Company changed while rebuilding past staff. Run the sync again.');
+        state.staff.timeline = timeline;
         Timeline.rebuildPeople(UI.state);
         UI.syncStep(syncId, 'Linking training log rows.', 55);
+        await Utils.yieldTask();
+        if (UI.state !== state) throw new Error('Company changed while rebuilding past staff. Run the sync again.');
         const logs = Ledger.syncTrainingLog(UI.state);
         Planner.build(UI.state);
         const stored = (UI.state.trainingLog || []).length;
@@ -18737,27 +18852,35 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     async syncNews(options) {
       UI.captureSettingsInputs(UI.currentRoot());
       const opts = options || {};
-      const syncId = opts.backfill ? 'news-backfill' : 'news';
+      const state = UI.state;
+      const syncId = opts.syncId || (opts.backfill ? 'news-backfill' : 'news');
       const maxBackfillPages = 250;
       const backfillDelayMs = 600;
-      const mergeNewsPage = (incoming) => {
-        UI.state.staff.timeline = Timeline.reclassify(Timeline.mergeTimeline(UI.state.staff.timeline, incoming));
-        Timeline.rebuildPeople(UI.state);
-        UI.state.analytics.weeks = Timeline.analyticsFromEvents(UI.state.staff.timeline, UI.state);
-        Ledger.syncTrainingLog(UI.state);
-        Planner.build(UI.state);
-        UI.captureOperatingCostHistory('news-sync');
+      const newsSync = Object.assign({}, state.company.newsSync, {
+        reportGapAttempts: Object.assign({}, state.company.newsSync.reportGapAttempts)
+      });
+      const trackNewsDates = (incoming) => {
         if (incoming.length) {
           const timestamps = incoming.map((event) => Utils.int(event.timestamp, 0)).filter(Boolean);
           if (timestamps.length) {
             const oldest = Math.min.apply(null, timestamps);
             const latest = Math.max.apply(null, timestamps);
-            UI.state.company.newsSync.oldestTimestamp = UI.state.company.newsSync.oldestTimestamp ? Math.min(UI.state.company.newsSync.oldestTimestamp, oldest) : oldest;
-            UI.state.company.newsSync.latestTimestamp = UI.state.company.newsSync.latestTimestamp ? Math.max(UI.state.company.newsSync.latestTimestamp, latest) : latest;
+            newsSync.oldestTimestamp = newsSync.oldestTimestamp ? Math.min(newsSync.oldestTimestamp, oldest) : oldest;
+            newsSync.latestTimestamp = Math.max(newsSync.latestTimestamp || 0, latest);
           }
         }
       };
-      UI.beginSync(syncId, opts.backfill ? 'Fetch older company news' : 'Sync latest company news');
+      const rebuildNews = async (timeline) => {
+        const reclassified = await Timeline.reclassifyAsync(timeline);
+        if (UI.state !== state) throw new Error('Company changed while syncing company news. Run the sync again.');
+        state.staff.timeline = reclassified;
+        Timeline.rebuildPeople(state);
+        state.analytics.weeks = Timeline.analyticsFromEvents(reclassified, state);
+        Ledger.syncTrainingLog(state);
+        if (!opts.deferPlanner) Planner.build(state);
+        if (!opts.deferUpload) UI.captureOperatingCostHistory('news-sync');
+      };
+      if (!opts.embedded) UI.beginSync(syncId, opts.backfill ? 'Fetch older company news' : 'Sync latest company news');
       try {
         if (opts.backfill && !UI.canUseHistoricalBackfill()) {
           const message = `Fetch older news is not available. ${UI.historyWindowMessage()}`;
@@ -18770,26 +18893,35 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
           const data = await ApiClient.companyNews(UI.state.settings.apiKey, {});
           UI.syncStep(syncId, 'Parsing company news.', 45);
           const incoming = Timeline.normaliseNews(data);
-          mergeNewsPage(incoming);
-          UI.state.company.newsSync.lastSynced = Utils.nowIso();
-          UI.state.company.newsSync.fetchedPages += 1;
-          UI.state.company.newsSync.firstBackfillDone = true;
-          Store.save(UI.state);
-          Store.updateSyncCache(UI.state, ['news', 'trainingLog']);
-          await UI.uploadSyncState(syncId, {
-            events: incoming,
-            reports: UI.reportsFromEventsForApi(incoming),
-            staff: true
-          });
+          trackNewsDates(incoming);
+          await rebuildNews(Timeline.mergeTimeline(state.staff.timeline, incoming));
+          newsSync.lastSynced = Utils.nowIso();
+          newsSync.fetchedPages += 1;
+          newsSync.firstBackfillDone = true;
+          state.company.newsSync = newsSync;
+          Store.save(state);
+          Store.updateSyncCache(state, ['news', 'trainingLog']);
+          if (!opts.deferUpload) {
+            await UI.uploadSyncState(syncId, { events: incoming, reports: UI.reportsFromEventsForApi(incoming), staff: true });
+          }
           const message = `Synced ${incoming.length} company news entries.`;
-          UI.saveRender(message);
-          UI.finishSync(syncId, message);
-          return { ok: true, message, fetched: incoming.length };
+          if (!opts.embedded) {
+            UI.saveRender(message);
+            UI.finishSync(syncId, message);
+          }
+          return { ok: true, message, fetched: incoming.length, events: incoming };
         }
 
         let pages = 0;
         let totalIncoming = 0;
         const uploadedEvents = [];
+        let timeline = state.staff.timeline;
+        let mergedThrough = 0;
+        const mergePendingNews = () => {
+          if (mergedThrough === uploadedEvents.length) return;
+          timeline = Timeline.mergeTimeline(timeline, uploadedEvents.slice(mergedThrough));
+          mergedThrough = uploadedEvents.length;
+        };
         let gapTarget = null;
         let reachedStart = false;
         let stoppedByEmptyPage = false;
@@ -18799,12 +18931,13 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
 
         while (pages < maxBackfillPages) {
           UI.syncStep(syncId, `Requesting older company news page ${pages + 1}.`, Math.min(78, 8 + pages * 2));
-          const oldest = Utils.int(UI.state.company.newsSync.oldestTimestamp, 0);
-          const earliest = Utils.int(UI.state.company.newsSync.earliestTimestamp, 0);
+          const oldest = Utils.int(newsSync.oldestTimestamp, 0);
+          const earliest = Utils.int(newsSync.earliestTimestamp, 0);
           let params = {};
           if (oldest && earliest && oldest <= earliest) {
             reachedStart = true;
-            gapTarget = Timeline.reportGapCursor(UI.state);
+            mergePendingNews();
+            gapTarget = Timeline.reportGapCursor({ staff: { timeline }, company: { newsSync } });
             if (gapTarget && gapTarget.to) params = { to: gapTarget.to };
             else break;
           } else if (oldest) {
@@ -18812,11 +18945,12 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
           }
 
           const data = await ApiClient.companyNews(UI.state.settings.apiKey, params);
+          if (UI.state !== state) throw new Error('Company changed while syncing company news. Run the sync again.');
           const rawIncoming = Timeline.normaliseNews(data);
           const incoming = UI.filterEventsByHistoryWindow(rawIncoming);
           filteredByEntitlement += rawIncoming.length - incoming.length;
           UI.syncStep(syncId, `Parsing page ${pages + 1}: ${incoming.length} kept from ${rawIncoming.length} entries.`, Math.min(82, 12 + pages * 2));
-          mergeNewsPage(incoming);
+          trackNewsDates(incoming);
           uploadedEvents.push(...incoming);
           pages += 1;
           totalIncoming += incoming.length;
@@ -18826,8 +18960,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
             break;
           }
           if (gapTarget && gapTarget.date) {
-            UI.state.company.newsSync.reportGapAttempts = UI.state.company.newsSync.reportGapAttempts || {};
-            UI.state.company.newsSync.reportGapAttempts[gapTarget.date] = Utils.nowIso();
+            newsSync.reportGapAttempts[gapTarget.date] = Utils.nowIso();
             gapTarget = null;
             if (pages < maxBackfillPages) await Utils.sleep(backfillDelayMs);
             continue;
@@ -18839,7 +18972,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
 
           const timestamps = incoming.map((event) => Utils.int(event.timestamp, 0)).filter(Boolean);
           const pageOldest = timestamps.length ? Math.min.apply(null, timestamps) : 0;
-          const earliestLimit = Utils.int(UI.state.company.newsSync.earliestTimestamp, 0);
+          const earliestLimit = Utils.int(newsSync.earliestTimestamp, 0);
           if (!pageOldest) {
             stoppedByEmptyPage = true;
             break;
@@ -18853,8 +18986,15 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         }
 
         stoppedByCap = pages >= maxBackfillPages;
-        UI.state.company.newsSync.lastSynced = Utils.nowIso();
-        UI.state.company.newsSync.fetchedPages += pages;
+        if (uploadedEvents.length) {
+          UI.syncStep(syncId, 'Rebuilding the timeline, staff history, and planner.', 83);
+          await Utils.yieldTask();
+          mergePendingNews();
+          await rebuildNews(timeline);
+        }
+        newsSync.lastSynced = Utils.nowIso();
+        newsSync.fetchedPages += pages;
+        state.company.newsSync = newsSync;
         const suffix = gapTarget
           ? ` while checking missing daily report ${Utils.dateShort(gapTarget.date)}`
           : stoppedByEntitlement
@@ -18879,13 +19019,15 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         UI.finishSync(syncId, message);
         return { ok: true, message, pages, fetched: totalIncoming };
       } catch (error) {
-        UI.failSync(syncId, error);
-        UI.toast(error.message);
+        if (!opts.embedded) {
+          UI.failSync(syncId, error);
+          UI.toast(error.message);
+        }
         return { ok: false, message: error && error.message ? error.message : String(error) };
       }
     },
 
-    applyBusinessData(data) {
+    applyBusinessData(data, options) {
       const observedAt = Utils.nowIso();
       const result = Company.profile(data, UI.state);
       const expectedCompanyId = String(UI.state.settings.companyId || UI.state.company.profile.id || '').trim();
@@ -18943,8 +19085,10 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       UI.state.company.profile.currentEmployees = Company.profileHeadcount(UI.state.company.profile);
       Company.syncTrainingSetup(UI.state);
       Ledger.syncTrainingLog(UI.state);
-      Planner.build(UI.state);
-      UI.prepareTrainingQueue({ force: true });
+      if (!(options && options.deferPlanner)) {
+        Planner.build(UI.state);
+        UI.prepareTrainingQueue({ force: true });
+      }
       const dailyHistory = UI.recordEmployeeDailyHistory(employees, observedAt);
       return { riskStrikes, dailyHistory, observedAt, retiredEmployees: roster.retired.length };
     },
@@ -18969,7 +19113,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
           employees: employeeData && (employeeData.employees || employeeData.company_employees || employeeData)
         };
         UI.syncStep(syncId, 'Parsing business profile data.', 42);
-        const result = UI.applyBusinessData(data) || {};
+        const result = UI.applyBusinessData(data, opts) || {};
         UI.syncStep(syncId, 'Fetching exact restocking orders from Torn log 6282.', 50);
         const restocks = await UI.syncStockCosts({ automatic: true });
         let budgetLog = null;
@@ -18984,7 +19128,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         }
         const warnings = Company.stockWarnings(UI.state);
         Store.save(UI.state);
-        Store.updateSyncCache(UI.state, ['business', 'employees', 'stock', 'planner']);
+        Store.updateSyncCache(UI.state, opts.deferPlanner ? ['business', 'employees', 'stock'] : ['business', 'employees', 'stock', 'planner']);
         if (!opts.deferUpload) await UI.uploadSyncState(syncId, { business: true, staff: UI.staffPayloadForApi({ dailyHistory: result.dailyHistory || [] }), stock: true });
         const strikeText = result.riskStrikes ? ` ${result.riskStrikes} staff risk strike${result.riskStrikes === 1 ? '' : 's'} recorded.` : '';
         const budgetText = budgetLog
@@ -19656,20 +19800,22 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       }
       UI.readStockSettings(root);
       Store.applyAdminConfig(UI.state);
-      Planner.build(UI.state);
-      if ((previousQueuePolicy !== Planner.queuePolicy(UI.state)
+      const queueSettingsChanged = previousQueuePolicy !== Planner.queuePolicy(UI.state)
         || previousPaidFirst !== Planner.paidFirstEnabled(UI.state)
         || previousRiskMode !== Planner.sponsoredRiskMode(UI.state)
-        || previousPaidAllocation !== Planner.paidAllocationMode(UI.state.settings))
-        && (UI.state.planner.days || []).length) {
-        const prepared = UI.prepareTrainingQueue({ force: true });
-        if (!prepared) UI.state.planner.trainingQueue = null;
-        Store.updateSyncCache(UI.state, 'planner');
+        || previousPaidAllocation !== Planner.paidAllocationMode(UI.state.settings);
+      if (!opts.deferPlanner) {
+        Planner.build(UI.state);
+        if (queueSettingsChanged && (UI.state.planner.days || []).length) {
+          const prepared = UI.prepareTrainingQueue({ force: true });
+          if (!prepared) UI.state.planner.trainingQueue = null;
+          Store.updateSyncCache(UI.state, 'planner');
+        }
       }
       UI.scheduleSettingsCloudSave(opts.silent ? 900 : 100);
       if (opts.silent) {
         Store.save(UI.state);
-        return;
+        return queueSettingsChanged;
       }
       const shouldCheckKey = settingsContext.forms.length
         && UI.state.settings.apiKey
