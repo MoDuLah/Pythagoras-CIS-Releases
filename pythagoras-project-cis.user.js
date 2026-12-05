@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pythagoras Project - CIS
 // @namespace    https://torn.com/
-// @version      3.4.5
+// @version      3.4.6
 // @downloadURL  https://update.greasyfork.org/scripts/580933/Pythagoras%20Project%20-%20CIS.user.js
 // @updateURL    https://update.greasyfork.org/scripts/580933/Pythagoras%20Project%20-%20CIS.meta.js
 // @description  Company Intelligence System for Torn company training, staff, analytics, and local reporting.
@@ -22,7 +22,7 @@
 // @grant        GM.setClipboard
 // @grant        GM.getResourceText
 // @grant        unsafeWindow
-// @resource     pythagorasCisStyles https://modulah.github.io/assets/css/pythagoras-project-cis/pythagoras-project-cis-3.3.7.min.css
+// @resource     pythagorasCisStyles https://modulah.github.io/assets/css/pythagoras-project-cis/pythagoras-project-cis-3.3.8.min.css
 // @connect      api.torn.com
 // @connect      pp-api.sokin.xyz
 // @connect      api.greasyfork.org
@@ -55,7 +55,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     ownerUserId: '4022159',
     testimonialThreadId: '16558556',
     testimonialThreadUrl: 'https://www.torn.com/forums.php#/p=threads&f=67&t=16558556&b=0&a=0',
-    version: '3.4.5',
+    version: '3.4.6',
     greasyForkScriptId: 580933,
     greasyForkApiUrl: 'https://api.greasyfork.org/en/scripts/580933.json',
     greasyForkPageUrl: 'https://greasyfork.org/en/scripts/580933-pythagoras-project-cis',
@@ -752,9 +752,9 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
 
   const Styles = {
     resourceName: 'pythagorasCisStyles',
-    url: 'https://modulah.github.io/assets/css/pythagoras-project-cis/pythagoras-project-cis-3.3.7.min.css',
-    sha256: '33A2CE83B6B9D0FBFD715E0DB219F6555B56F8BAB26BF929E63FF84C0E602438',
-    sri: 'sha256-M6LOg7a50Pv9cV4Nshn2VVtW+Lqya/kp5j/4TA5gJDg=',
+    url: 'https://modulah.github.io/assets/css/pythagoras-project-cis/pythagoras-project-cis-3.3.8.min.css',
+    sha256: '45B96EE78967E437BE5ADBD7035C25FE35C97821D23724F9A2B86755AEAE60FA',
+    sri: 'sha256-Rblu54ln5De+WtvXA1wl/jXJeCHSNyT5orhnVa6uYPo=',
     cssText: '',
     loadPromise: null,
     async matches(css) {
@@ -11223,9 +11223,9 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
           <td>${commentCell}</td>
           <td><span class="pp-readonly-value">${Utils.esc(entry.manualDiscount || 0)}%</span></td>
           <td><span class="pp-readonly-value">${Utils.esc(entry.merits || 0)}</span></td>
-          <td><label class="pp-note"><input type="checkbox" disabled ${entry.applyDiscount !== false ? 'checked' : ''}> ${entry.applyDiscount !== false ? 'Enabled' : 'Off'}</label><span class="pp-readonly-sub"><span data-row-discount>${totals.totalDiscount}</span>% total</span></td>
-          <td><label><input type="checkbox" data-ledger-field="paid" ${totals.paid ? 'checked' : ''}> Paid</label><br><label><input type="checkbox" data-ledger-field="done" ${totals.done ? 'checked' : ''}> Done</label></td>
-          <td><div class="pp-row-actions">${actions}</div></td>
+          <td><label class="pp-note pp-ledger-toggle"><input type="checkbox" disabled ${entry.applyDiscount !== false ? 'checked' : ''}> ${entry.applyDiscount !== false ? 'Enabled' : 'Off'}</label><span class="pp-readonly-sub"><span data-row-discount>${totals.totalDiscount}</span>% total</span></td>
+          <td><div class="pp-ledger-status"><label class="pp-ledger-toggle"><input type="checkbox" data-ledger-field="paid" ${totals.paid ? 'checked' : ''}> Paid</label><label class="pp-ledger-toggle"><input type="checkbox" data-ledger-field="done" ${totals.done ? 'checked' : ''}> Done</label></div></td>
+          <td><div class="pp-row-actions pp-ledger-row-actions">${actions}</div></td>
         </tr>`;
     },
 
@@ -12290,10 +12290,13 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     personCardControls(person, nav) {
       const racing = person && person.id && UI.companySupportsRacingDetails() ? `<button class="pp-btn" type="button" data-action="fetch-person-racing-skill" data-person-key="${Utils.esc(UI.personRowKey(person))}" title="One Torn API user/personalstats request for this staff member.">&#128073; &#127937;</button>` : '';
       const roleLog = person && person.id ? `<button class="pp-btn ${UI.syncProgressClass('person-role-log')}" style="${UI.syncProgressStyle('person-role-log')}" type="button" data-action="sync-person-role-log" data-sync-action="person-role-log" data-person-key="${Utils.esc(UI.personRowKey(person))}" title="One Torn API v2 user/log request for this staff member. Full/custom key required."${UI.apiKeyMissing() || UI.isSyncBusy() ? ' disabled' : ''}>&#128260;&#128104;&#8205;&#128188;</button>` : '';
-      const olderLog = person && person.id && person.roleLogNextUrl ? `<button class="pp-btn ${UI.syncProgressClass('person-role-log')}" style="${UI.syncProgressStyle('person-role-log')}" type="button" data-action="sync-person-role-log-older" data-sync-action="person-role-log" data-person-key="${Utils.esc(UI.personRowKey(person))}" title="Fetch the next older Torn API v2 user/log page for this staff member."${UI.apiKeyMissing() || UI.isSyncBusy() ? ' disabled' : ''}>Older log</button>` : '';
-      const fire = person && person.id && !UI.isPastPerson(person) ? `<button class="pp-btn is-danger" type="button" data-action="request-fire-person" data-person-key="${Utils.esc(UI.personRowKey(person))}" title="Confirm, then click Torn's loaded FIRE action for this employee.">Fire</button>` : '';
-      const markEx = person && !UI.isPastPerson(person) ? `<button class="pp-btn is-danger" type="button" data-action="mark-person-ex" data-person-key="${Utils.esc(UI.personRowKey(person))}" title="Move this row to Past staff as Ex-Employee.">Mark Ex-Employee</button>` : '';
-      return `<div class="pp-row-actions">${nav || ''}${racing}${roleLog}${olderLog}${fire}${markEx}<button class="pp-btn" type="button" data-action="close-person-card" data-person-key="${Utils.esc(UI.personRowKey(person))}" title="Close card">Close</button></div>`;
+      const olderLog = person && person.id && person.roleLogNextUrl ? `<button class="pp-btn ${UI.syncProgressClass('person-role-log')}" style="${UI.syncProgressStyle('person-role-log')}" type="button" data-action="sync-person-role-log-older" data-sync-action="person-role-log" data-person-key="${Utils.esc(UI.personRowKey(person))}" title="Fetch the next older Torn API v2 user/log page for this staff member."${UI.apiKeyMissing() || UI.isSyncBusy() ? ' disabled' : ''}>${UI.mobileActionLabel('Older log', '🕘')}</button>` : '';
+      const fire = person && person.id && !UI.isPastPerson(person) ? `<button class="pp-btn is-danger" type="button" data-action="request-fire-person" data-person-key="${Utils.esc(UI.personRowKey(person))}" title="Confirm, then click Torn's loaded FIRE action for this employee.">${UI.mobileActionLabel('Fire', '🔥')}</button>` : '';
+      const markEx = person && !UI.isPastPerson(person) ? `<button class="pp-btn is-danger" type="button" data-action="mark-person-ex" data-person-key="${Utils.esc(UI.personRowKey(person))}" title="Move this row to Past staff as Ex-Employee.">${UI.mobileActionLabel('Mark Ex-Employee', '👤−')}</button>` : '';
+      return `<div class="pp-row-actions">${nav || ''}${racing}${roleLog}${olderLog}${fire}${markEx}<button class="pp-btn" type="button" data-action="close-person-card" data-person-key="${Utils.esc(UI.personRowKey(person))}" title="Close card">${UI.mobileActionLabel('Close', '✕')}</button></div>`;
+    },
+    mobileActionLabel(label, glyph) {
+      return `<span class="pp-action-label">${Utils.esc(label)}</span><span class="pp-action-glyph" aria-hidden="true">${Utils.esc(glyph)}</span>`;
     },
     personIdTitleLink(person) {
       const id = String(person && person.id || '').trim();
@@ -12982,7 +12985,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
             <h2>Company workspaces</h2>
             <p>Your verified current company opens automatically. Historical company data stays separate.</p>
           </div>
-          <button class="pp-btn is-primary" type="button" data-action="upload-company-workspace">Upload current company</button>
+          <button class="pp-btn is-primary" type="button" data-action="upload-company-workspace" title="Upload current company">${UI.mobileActionLabel('Upload current company', '⬆️')}</button>
         </div>
         <div class="pp-content">
           ${Store.canUseCloudWorkspace(UI.state) ? `<p class="pp-note">Active workspace: ${Utils.esc(Store.companyLabel(UI.state))}</p>` : '<div class="pp-empty">Cloud workspaces require a saved Torn API key, User ID, and synced Company ID.</div>'}
@@ -13114,7 +13117,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
             <h2>Danger zone</h2>
             <p>Clear local Pythagoras data from this browser. This cannot be undone without a backup.</p>
           </div>
-          <button class="pp-btn is-danger" type="button" data-action="request-clear-data">Clear all local data</button>
+          <button class="pp-btn is-danger" type="button" data-action="request-clear-data" title="Clear all local data">${UI.mobileActionLabel('Clear all local data', '🗑️')}</button>
         </div>
         <div class="pp-content"><div class="pp-empty">Export a full backup before using this. It removes the active workspace and all saved company workspaces.</div></div>
       </section>`;
@@ -14690,7 +14693,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         }
       }, 'name', 'asc');
       return `<section class="pp-panel" data-tour="stock-management">
-        <div class="pp-head"><div><h3>Stock management</h3><p>Use the warehouse cap from Business Profile, then balance restock quantities by sales demand.</p></div><div class="pp-row-actions">${UI.restockSyncControls()}<button class="pp-btn" type="button" data-action="suggest-stock-order">Suggest restock</button><button class="pp-btn" type="button" data-action="apply-stock-order">Apply in Torn</button></div></div>
+        <div class="pp-head"><div><h3>Stock management</h3><p>Use the warehouse cap from Business Profile, then balance restock quantities by sales demand.</p></div><div class="pp-row-actions">${UI.restockSyncControls()}<button class="pp-btn" type="button" data-action="suggest-stock-order" title="Suggest restock">${UI.mobileActionLabel('Suggest restock', '💡')}</button><button class="pp-btn" type="button" data-action="apply-stock-order" title="Apply in Torn">${UI.mobileActionLabel('Apply in Torn', '📦')}</button></div></div>
         <div class="pp-content">
           <div class="pp-statline pp-stock-summary">
             ${UI.stat('Storage now', `${Utils.formatNumber(plan.currentStorage)} / ${Utils.formatNumber(plan.capacity)}`)}
@@ -14776,6 +14779,18 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         <div class="pp-content">
           <div class="pp-changelog">
             <details open>
+              <summary>v3.4.6 - Mobile layout and controls</summary>
+              <ul><li>Makes mobile panels fill the available width and keeps headers, help controls, and action buttons from overlapping.</li><li>Aligns training-order toggles and actions, and uses compact icons for staff cards, workspaces, local-data clearing, and stock controls.</li><li>Restores the v3.4.4 and v3.4.5 changelog entries, hides zero scores in Testimonies, and shows date-only Supporters entries.</li></ul>
+            </details>
+            <details>
+              <summary>v3.4.5 - Faster Sync all and history tools</summary>
+              <ul><li>Collects business, news, and staff history in one Sync all job, then rebuilds the planner and uploads the combined results.</li><li>Processes exact training logs together and indexes wage observations by company day to speed up historical reports while retaining the 18:10 TCT closing rules.</li><li>Batches older news before rebuilding history, preserves the retry cursor if a page fails, and reclassifies the saved timeline in batches when rebuilding past staff.</li></ul>
+            </details>
+            <details>
+              <summary>v3.4.4 - Responsive startup and Daily sync</summary>
+              <ul><li>Indexes saved Employee Efficiency history once per refresh so the merit-balance planner can reuse the latest matching snapshot for each employee and efficiency total.</li><li>Opens the cached dashboard with its saved planner, then rebuilds the plan after the verified workspace and history are ready.</li><li>Rebuilds the Daily sync planner and active queue after the live business data, staff history and training orders have been reconciled.</li></ul>
+            </details>
+            <details>
               <summary>v3.4.3 - Pre-flight training positions and grouped queues</summary>
               <ul><li>Training day cards group paid trains by their exact ledger order before the queue is locked, matching the succession used for execution.</li><li>Locking a queue checks every paid recipient&apos;s first required position before train 1 and keeps + disabled until the live Torn positions are confirmed.</li><li>Requested-position changes are prepared before training, retained for one queue-end restoration pass, and still rechecked immediately before every individual train.</li><li>The yellow position safety window floats independently instead of expanding the first calendar column.</li></ul>
             </details>
@@ -15015,7 +15030,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         <div class="pp-content">${UI.licenseThankYouTable()}</div>
       </section>
       <section class="pp-panel is-third mh-panel">
-        <div class="pp-head"><div><h3>Supporters list</h3><p>Thank you to everyone who has supported CIS with a paid license, including past holders. Updated ${Utils.esc(SUPPORTERS.updatedAt)}. Dates show the purchase time where recorded, otherwise the earliest license issue time.</p></div></div>
+        <div class="pp-head"><div><h3>Supporters list</h3><p>Thank you to everyone who has supported CIS with a paid license, including past holders. Updated ${Utils.esc(SUPPORTERS.updatedAt)}. Dates show when a purchase was recorded or when the first license was issued.</p></div></div>
         <div class="pp-content">${UI.supportersTable()}</div>
       </section>
       <section class="pp-panel is-third mh-panel">
@@ -15025,7 +15040,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     },
     supportersTable() {
       const rows = SUPPORTERS.rows.filter((row) => String(row.userId) !== '4022159').sort((a, b) => Utils.dateTimestamp(b.at) - Utils.dateTimestamp(a.at));
-      return `<div class="pp-wrap"><table class="pp-table mh-table"><thead class="mh-table-head"><tr><th>Datetime (TCT)</th><th>User [ID]</th><th>Pack</th></tr></thead>${UI.pagedTableBody('supporters', rows, (row) => `<tr class="mh-table-row"><td class="mh-table-cell" title="${row.dateSource === 'purchase' ? 'Purchase recorded' : 'Earliest license issue recorded'}">${Utils.esc(new Date(row.at).toISOString().slice(0, 19).replace('T', ' '))}</td><td class="mh-table-cell"><a href="https://www.torn.com/profiles.php?XID=${Utils.esc(row.userId)}" target="_blank" rel="noopener noreferrer">${Utils.esc(row.name)} [${Utils.esc(row.userId)}]</a></td><td class="mh-table-cell">${Utils.esc(row.pack)}</td></tr>`, 3)}</table></div>`;
+      return `<div class="pp-wrap"><table class="pp-table pp-credits-table mh-table"><thead class="mh-table-head"><tr><th>Date (TCT)</th><th>User [ID]</th><th>Pack</th></tr></thead>${UI.pagedTableBody('supporters', rows, (row) => `<tr class="mh-table-row"><td class="mh-table-cell" title="${row.dateSource === 'purchase' ? 'Purchase recorded' : 'Earliest license issue recorded'}"><time>${Utils.esc(new Date(row.at).toISOString().slice(0, 10))}</time></td><td class="mh-table-cell"><a href="https://www.torn.com/profiles.php?XID=${Utils.esc(row.userId)}" target="_blank" rel="noopener noreferrer">${Utils.esc(row.name)} [${Utils.esc(row.userId)}]</a></td><td class="mh-table-cell">${Utils.esc(row.pack)}</td></tr>`, 3)}</table></div>`;
     },
     licenseThankYouTable() {
       const holders = new Map();
@@ -15033,7 +15048,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       SUPPORTERS.rows.forEach((row) => holders.set(String(row.userId), { name: row.name, userId: String(row.userId), access: 'Paid' }));
       holders.delete('4022159');
       const rows = Array.from(holders.values()).sort((a, b) => a.name.localeCompare(b.name) || a.userId.localeCompare(b.userId));
-      return `<div class="pp-wrap"><table class="pp-table mh-table"><thead class="mh-table-head"><tr><th>User [ID]</th><th>License history</th></tr></thead>${UI.pagedTableBody('license-thanks', rows, (row) => `<tr class="mh-table-row"><td class="mh-table-cell"><a href="https://www.torn.com/profiles.php?XID=${Utils.esc(row.userId)}" target="_blank" rel="noopener noreferrer">${Utils.esc(row.name)} [${Utils.esc(row.userId)}]</a></td><td class="mh-table-cell">${row.access}</td></tr>`, 2)}</table></div>`;
+      return `<div class="pp-wrap"><table class="pp-table pp-credits-table mh-table"><thead class="mh-table-head"><tr><th>User [ID]</th><th>License history</th></tr></thead>${UI.pagedTableBody('license-thanks', rows, (row) => `<tr class="mh-table-row"><td class="mh-table-cell"><a href="https://www.torn.com/profiles.php?XID=${Utils.esc(row.userId)}" target="_blank" rel="noopener noreferrer">${Utils.esc(row.name)} [${Utils.esc(row.userId)}]</a></td><td class="mh-table-cell">${row.access}</td></tr>`, 2)}</table></div>`;
     },
     testimonialSyncControls() {
       const state = Store.normaliseTestimonials(UI.state.testimonials);
@@ -15047,7 +15062,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       }
       const syncNote = state.lastSynced ? `Last synced ${Utils.dateTime(state.lastSynced)}.` : '';
       const moreNote = state.nextUrl ? ' More forum pages are available.' : ' All fetched pages are loaded.';
-      return `<p class="pp-note">${Utils.esc(syncNote + moreNote)} <a href="${Utils.esc(APP.testimonialThreadUrl)}" target="_blank" rel="noopener noreferrer">Open thread</a></p><div class="pp-wrap"><table class="pp-table mh-table"><thead class="mh-table-head"><tr><th>Date</th><th>User [ID]</th><th>Comment</th><th>Score</th></tr></thead>${UI.pagedTableBody('testimonials', state.posts, (row) => `<tr class="mh-table-row pp-detail-row"><td class="mh-table-cell">${Utils.esc(Utils.dateTime(row.createdTime))}</td><td class="mh-table-cell"><a href="https://www.torn.com/profiles.php?XID=${Utils.esc(row.authorId)}" target="_blank" rel="noopener noreferrer">${Utils.esc(row.authorName)} [${Utils.esc(row.authorId)}]</a></td><td class="mh-table-cell">${Utils.esc(row.content)}</td><td class="mh-table-cell">${Utils.esc(row.likes - row.dislikes)}</td></tr>`, 4)}</table></div>`;
+      return `<p class="pp-note">${Utils.esc(syncNote + moreNote)} <a href="${Utils.esc(APP.testimonialThreadUrl)}" target="_blank" rel="noopener noreferrer">Open thread</a></p><div class="pp-wrap"><table class="pp-table pp-credits-table mh-table"><thead class="mh-table-head"><tr><th>Date</th><th>User [ID]</th><th>Comment</th><th>Score</th></tr></thead>${UI.pagedTableBody('testimonials', state.posts, (row) => `<tr class="mh-table-row pp-detail-row"><td class="mh-table-cell">${Utils.esc(Utils.dateTime(row.createdTime))}</td><td class="mh-table-cell"><a href="https://www.torn.com/profiles.php?XID=${Utils.esc(row.authorId)}" target="_blank" rel="noopener noreferrer">${Utils.esc(row.authorName)} [${Utils.esc(row.authorId)}]</a></td><td class="mh-table-cell">${Utils.esc(row.content)}</td><td class="mh-table-cell">${row.likes - row.dislikes || ''}</td></tr>`, 4)}</table></div>`;
     },
     dateFormatSelect(currentFormat) {
       return `<select class="pp-select" name="dateFormat" data-date-format-select>${Utils.dateFormatOptions().map(([value, label]) => `<option value="${value}" ${currentFormat === value ? 'selected' : ''}>${Utils.esc(label)}</option>`).join('')}</select>`;
@@ -19241,7 +19256,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     restockSyncControls() {
       const sync = Store.normaliseStockOrderSync(UI.state.company.stockOrderSync);
       const disabled = UI.apiKeyMissing() || UI.isSyncBusy() ? ' disabled' : '';
-      return `<button class="pp-btn mh-button ${UI.syncProgressClass('stock-orders')}" style="${UI.syncProgressStyle('stock-orders')}" type="button" data-action="sync-stock-costs" data-sync-action="stock-orders" title="Read exact stock purchase costs from Torn log 6282; one page per click."${disabled}>Sync restock costs</button>${sync.nextUrl ? `<button class="pp-btn mh-button ${UI.syncProgressClass('stock-orders')}" style="${UI.syncProgressStyle('stock-orders')}" type="button" data-action="sync-stock-costs-older" data-sync-action="stock-orders"${disabled}>Load older restocks</button>` : ''}`;
+      return `<button class="pp-btn mh-button ${UI.syncProgressClass('stock-orders')}" style="${UI.syncProgressStyle('stock-orders')}" type="button" data-action="sync-stock-costs" data-sync-action="stock-orders" title="Read exact stock purchase costs from Torn log 6282; one page per click."${disabled}>${UI.mobileActionLabel('Sync restock costs', '🔄')}</button>${sync.nextUrl ? `<button class="pp-btn mh-button ${UI.syncProgressClass('stock-orders')}" style="${UI.syncProgressStyle('stock-orders')}" type="button" data-action="sync-stock-costs-older" data-sync-action="stock-orders" title="Load older restocks"${disabled}>${UI.mobileActionLabel('Load older restocks', '🕘')}</button>` : ''}`;
     },
     syncStockCosts(options) {
       const active = UI.stockCostSyncTask;
