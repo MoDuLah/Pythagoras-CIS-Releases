@@ -1,6 +1,6 @@
 {
-  "version": "3.4.6",
-  "sha256": "a1f68f7316d5fea68fac42f4bb32439cc71ab751922b158ff8a41c1c23855f54",
+  "version": "3.4.7",
+  "sha256": "ccd7fefc1a7f3fbcdd2af855509816732206574a9a27e5e5fe81bbb540b4d8c9",
   "scriptId": 580933,
   "installUrl": "https://greasyfork.org/en/scripts/580933-pythagoras-project-cis"
 }

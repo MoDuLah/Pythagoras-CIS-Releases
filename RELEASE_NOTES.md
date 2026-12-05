@@ -1,5 +1,5 @@
-## v3.4.6 - Mobile layout and controls
+## v3.4.7 - Torn Mail draft filling
 
-- Makes mobile panels fill the available width and keeps headers, help controls, and action buttons from overlapping.
-- Aligns training-order toggles and actions, and uses compact icons for staff cards, workspaces, local-data clearing, and stock controls.
-- Restores the v3.4.4 and v3.4.5 changelog entries, hides zero scores in Testimonies, and shows date-only Supporters entries.
+- Pythagoras compose links fill the subject and formatted body for review before sending.
+- The bridge starts only on compose links carrying a draft, and Training Receipt popups open directly on those links.
+- Imported draft HTML retains supported formatting while removing unsupported markup.

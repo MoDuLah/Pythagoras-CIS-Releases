@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         Pythagoras Project - CIS
 // @namespace    https://torn.com/
-// @version      3.4.6
+// @version      3.4.7
 // @downloadURL  https://update.greasyfork.org/scripts/580933/Pythagoras%20Project%20-%20CIS.user.js
 // @updateURL    https://update.greasyfork.org/scripts/580933/Pythagoras%20Project%20-%20CIS.meta.js
 // @description  Company Intelligence System for Torn company training, staff, analytics, and local reporting.
 // @author       MoDuL [4022159]
 // @match        https://www.torn.com/companies.php*
+// @match        https://www.torn.com/messages.php*
 // @copyright    2026 MoDuL. All rights reserved.
 // @license      All Rights Reserved
 // @grant        GM_getValue
@@ -38,6 +39,10 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
 (function () {
   'use strict';
 
+  const mailPayloadParameter = /(?:^|[&])ppmail=([^&]+)/i;
+  const messagesPage = /(?:^|\/)messages\.php$/i.test(window.location?.pathname || '');
+  if (messagesPage && (!/^#\/p=compose(?:&|$)/i.test(window.location.hash) || !mailPayloadParameter.test(window.location.hash))) return;
+
   const APP = {
     id: 'pythagoras-cis',
     name: 'Pythagoras Project - CIS',
@@ -55,7 +60,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     ownerUserId: '4022159',
     testimonialThreadId: '16558556',
     testimonialThreadUrl: 'https://www.torn.com/forums.php#/p=threads&f=67&t=16558556&b=0&a=0',
-    version: '3.4.6',
+    version: '3.4.7',
     greasyForkScriptId: 580933,
     greasyForkApiUrl: 'https://api.greasyfork.org/en/scripts/580933.json',
     greasyForkPageUrl: 'https://greasyfork.org/en/scripts/580933-pythagoras-project-cis',
@@ -14779,6 +14784,10 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         <div class="pp-content">
           <div class="pp-changelog">
             <details open>
+              <summary>v3.4.7 - Torn Mail draft filling</summary>
+              <ul><li>Pythagoras compose links fill the subject and formatted body for review before sending.</li><li>The bridge starts only on compose links carrying a draft, and Training Receipt popups open directly on those links.</li><li>Imported draft HTML retains supported formatting while removing unsupported markup.</li></ul>
+            </details>
+            <details>
               <summary>v3.4.6 - Mobile layout and controls</summary>
               <ul><li>Makes mobile panels fill the available width and keeps headers, help controls, and action buttons from overlapping.</li><li>Aligns training-order toggles and actions, and uses compact icons for staff cards, workspaces, local-data clearing, and stock controls.</li><li>Restores the v3.4.4 and v3.4.5 changelog entries, hides zero scores in Testimonies, and shows date-only Supporters entries.</li></ul>
             </details>
@@ -20086,7 +20095,9 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       // window, not necessarily in its Torn opener. Open from the clicked
       // document so browsers do not treat the receipt composer as unsolicited.
       const hostWindow = UI.actionWindow(sourceWindow);
-      const popup = hostWindow.open(composeBase, windowName, windowFeatures);
+      // Start Torn Mail with the payload already in the initial URL so the
+      // compose bridge runs even when packaging the receipt takes longer.
+      const popup = hostWindow.open('about:blank', windowName, windowFeatures);
       try {
         const subject = `Training receipt - ${orderLabel}`.slice(0, 200);
         const composeUrl = await TornMailBridge.buildComposeUrl(staffId, subject, receipt);
@@ -20099,6 +20110,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
           : `Receipt HTML copied for ${orderLabel}, but the browser blocked the Torn Mail popup.`);
       } catch (error) {
         await copyPromise;
+        if (popup && !popup.closed) popup.location.href = composeBase;
         UI.toast(`Receipt HTML copied for ${orderLabel}, but automatic mail filling was unavailable: ${error.message || error}`);
       }
     },
@@ -20338,18 +20350,14 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     pendingPayload: null,
     sendPermit: new WeakMap(),
     memoryLastSentAt: 0,
-    initialPayloadToken: (() => {
-      const location = window && window.location ? window.location : {};
-      const match = String(location.hash || '').match(/(?:^|[&])ppmail=([^&]*)/i);
-      return match ? match[1] : '';
-    })(),
+    initialPayloadToken: String(window.location?.hash || '').match(mailPayloadParameter)?.[1] || '',
 
     isMessagesPage() {
-      return /(?:^|\/)messages\.php$/i.test((window && window.location && window.location.pathname) || '');
+      return messagesPage;
     },
 
     readPayloadToken() {
-      const match = String(window.location.hash || '').match(/(?:^|[&])ppmail=([^&]*)/i);
+      const match = String(window.location.hash || '').match(mailPayloadParameter);
       if (!match || !match[1]) return '';
       try {
         return decodeURIComponent(match[1]);
@@ -20531,6 +20539,32 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       element.dispatchEvent(new Event('change', { bubbles: true }));
     },
 
+    sanitizeMailHtml(html) {
+      // The fragment can come from any link. Keep formatting without importing active markup.
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      const tags = new Set('a b blockquote br caption center code dd div dl dt em font h1 h2 h3 h4 h5 h6 hr i img li ol p pre s small span strikethrough strong sub sup table tbody td th thead tfoot tr u ul'.split(' '));
+      const attributes = new Set('align alt bgcolor border cellpadding cellspacing color colspan dir face height href rowspan size src style title valign width'.split(' '));
+      for (const element of template.content.querySelectorAll('*')) {
+        if (element.namespaceURI !== 'http://www.w3.org/1999/xhtml' || !tags.has(element.localName)) {
+          element.remove();
+          continue;
+        }
+        for (const attribute of Array.from(element.attributes)) {
+          const name = attribute.name;
+          if (attributes.has(name)) {
+            if (name !== 'href' && name !== 'src') continue;
+            try {
+              const url = new URL(attribute.value, window.location.href);
+              if (url.protocol === 'https:' || url.protocol === 'http:') continue;
+            } catch (error) {}
+          }
+          element.removeAttribute(name);
+        }
+      }
+      return template.innerHTML;
+    },
+
     setHtml(body, html) {
       if (body.editor) {
         body.editor.setContent(html, { format: 'raw' });
@@ -20570,8 +20604,9 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         return;
       }
       try {
+        const html = this.sanitizeMailHtml(payload.html);
         this.setNativeValue(subject, payload.subject);
-        this.setHtml(body, payload.html);
+        this.setHtml(body, html);
         this.pendingPayload = null;
         this.toast('Pythagoras subject and HTML body filled. Review them before sending.', 'success');
       } catch (error) {
@@ -20676,7 +20711,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     }
   };
 
-  window.__PPCIS_UI = UI;
+  if (!messagesPage) window.__PPCIS_UI = UI;
 
   async function boot() {
     if (TornMailBridge.isMessagesPage()) {
