@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pythagoras Project - CIS
 // @namespace    https://torn.com/
-// @version      3.4.7
+// @version      3.4.8
 // @downloadURL  https://update.greasyfork.org/scripts/580933/Pythagoras%20Project%20-%20CIS.user.js
 // @updateURL    https://update.greasyfork.org/scripts/580933/Pythagoras%20Project%20-%20CIS.meta.js
 // @description  Company Intelligence System for Torn company training, staff, analytics, and local reporting.
@@ -39,9 +39,12 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
 (function () {
   'use strict';
 
-  const mailPayloadParameter = /(?:^|[&])ppmail=([^&]+)/i;
+  const mailPayloadParameter = /(?:^|[#&])ppmail=([^&]+)/i;
   const messagesPage = /(?:^|\/)messages\.php$/i.test(window.location?.pathname || '');
   if (messagesPage && (!/^#\/p=compose(?:&|$)/i.test(window.location.hash) || !mailPayloadParameter.test(window.location.hash))) return;
+  const newsletterDraftPage = /(?:^|\/)companies\.php$/i.test(window.location?.pathname || '')
+    && new URLSearchParams(window.location.search).get('step') === 'newsletter'
+    && mailPayloadParameter.test(window.location.hash);
 
   const APP = {
     id: 'pythagoras-cis',
@@ -60,7 +63,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     ownerUserId: '4022159',
     testimonialThreadId: '16558556',
     testimonialThreadUrl: 'https://www.torn.com/forums.php#/p=threads&f=67&t=16558556&b=0&a=0',
-    version: '3.4.7',
+    version: '3.4.8',
     greasyForkScriptId: 580933,
     greasyForkApiUrl: 'https://api.greasyfork.org/en/scripts/580933.json',
     greasyForkPageUrl: 'https://greasyfork.org/en/scripts/580933-pythagoras-project-cis',
@@ -6579,9 +6582,21 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         byKey.set(key, Timeline.betterEvent(byKey.get(key), event));
       });
       const bySemanticKey = new Map();
-      Array.from(byKey.values()).forEach((event) => {
-        const exactSource = event && event.source === 'user_log' && Timeline.sourceEventId(event);
-        const key = exactSource ? Timeline.eventDedupeKey(event) : (Timeline.semanticDedupeKey(event) || Timeline.eventDedupeKey(event));
+      const identifiedTraining = new Set();
+      byKey.forEach((event, sourceKey) => {
+        const semanticKey = Timeline.semanticDedupeKey(event);
+        const training = Timeline.displayType(event) === 'training';
+        if ((training || event.source === 'user_log') && Timeline.sourceEventId(event)) {
+          // Torn can return multiple training actions with identical text and timestamps.
+          bySemanticKey.set(sourceKey, event);
+          if (training && semanticKey) {
+            identifiedTraining.add(semanticKey);
+            bySemanticKey.delete(semanticKey);
+          }
+          return;
+        }
+        if (identifiedTraining.has(semanticKey)) return;
+        const key = semanticKey || sourceKey;
         bySemanticKey.set(key, Timeline.betterEvent(bySemanticKey.get(key), event));
       });
       return Array.from(bySemanticKey.values()).sort((a, b) => Utils.int(b.timestamp, 0) - Utils.int(a.timestamp, 0));
@@ -6820,39 +6835,41 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       const identityMaps = Company.identityMaps(state);
       (rows || []).forEach((row) => {
         if (!row || !row.date) return;
-        const identity = Company.resolveIdentity(row, state, identityMaps);
+        const userId = String(row.userId || row.playerId || '').trim();
+        const identity = userId ? `id:${userId}` : Company.resolveIdentity({ name: row.playerName }, state, identityMaps);
         const key = `${row.date}:${identity}`;
-        const previous = byKey.get(key);
-        if (!previous) {
-          byKey.set(key, Object.assign({}, row, {
-            id: row.id || key,
-            eventIds: Array.from(new Set(Array.isArray(row.eventIds) ? row.eventIds.filter(Boolean) : [])),
-            exactEvents: Array.isArray(row.exactEvents) ? row.exactEvents.map((event) => Object.assign({}, event)) : []
-          }));
-          return;
-        }
+        const previous = byKey.get(key) || {};
         const exactEvents = new Map();
-        (previous.exactEvents || []).concat(row.exactEvents || []).forEach((event, index) => {
-          if (!event) return;
-          const eventId = String(event.id || '').trim();
-          const eventKey = eventId
-            ? `id:${eventId}`
-            : `event:${Utils.int(event.timestamp, 0)}:${String(event.userId || '')}:${Utils.int(event.count, 1)}:${index}`;
-          const previousEvent = exactEvents.get(eventKey);
-          const strength = (item) => item && item.positionSource === 'log' ? 2 : (item && item.positionSource === 'company_news' ? 1 : 0);
-          if (strength(previousEvent) > strength(event)) return;
-          exactEvents.set(eventKey, Object.assign({}, event));
+        const strength = (item) => item && item.positionSource === 'log' ? 2 : (item && item.positionSource === 'company_news' ? 1 : 0);
+        [previous.exactEvents, row.exactEvents].forEach((events) => {
+          const unidentifiedOccurrences = new Map();
+          (Array.isArray(events) ? events : []).forEach((event) => {
+            if (!event) return;
+            const eventId = String(event.id || '').trim();
+            let eventKey = `id:${eventId}`;
+            if (!eventId) {
+              // Legacy snapshots can repeat the same list, including multiple trains in one second.
+              const fingerprint = `${Utils.int(event.timestamp, 0)}:${event.userId || row.userId || ''}:${Utils.int(event.count, 1)}`;
+              const occurrence = (unidentifiedOccurrences.get(fingerprint) || 0) + 1;
+              unidentifiedOccurrences.set(fingerprint, occurrence);
+              eventKey = `event:${fingerprint}:${occurrence}`;
+            }
+            if (strength(exactEvents.get(eventKey)) <= strength(event)) exactEvents.set(eventKey, Object.assign({}, event));
+          });
         });
-        const next = Object.assign({}, previous, {
+        const listedTrains = Array.from(exactEvents.values()).reduce((sum, event) => sum + Math.max(1, Utils.int(event.count, 1)), 0);
+        const exactCount = Math.max(Utils.int(previous.exactCount, 0), Utils.int(row.exactCount, 0), listedTrains);
+        const next = Object.assign({}, row, previous, {
+          id: previous.id || row.id || key,
           timestamp: Math.max(Utils.int(previous.timestamp, 0), Utils.int(row.timestamp, 0)),
           userId: previous.userId || row.userId || '',
           playerName: previous.playerName || row.playerName || '',
           position: previous.position || row.position || 'Employee',
           contractType: previous.contractType || row.contractType || '',
-          count: Math.max(Utils.int(previous.count, 0), Utils.int(row.count, 0)),
-          exactCount: Math.max(Utils.int(previous.exactCount, 0), Utils.int(row.exactCount, 0)),
+          count: Math.max(Utils.int(previous.count, 0), Utils.int(row.count, 0), exactCount),
+          exactCount,
           source: previous.source && row.source && previous.source !== row.source ? 'mixed' : (previous.source || row.source || ''),
-          eventIds: Array.from(new Set((previous.eventIds || []).concat(row.eventIds || []).filter(Boolean))),
+          eventIds: Array.from(new Set([].concat(previous.eventIds || [], row.eventIds || []).filter(Boolean))),
           exactEvents: Array.from(exactEvents.values()).sort((a, b) => Utils.int(a.timestamp, 0) - Utils.int(b.timestamp, 0))
         });
         if (row.statsReceived || previous.statsReceived) {
@@ -14784,6 +14801,10 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         <div class="pp-content">
           <div class="pp-changelog">
             <details open>
+              <summary>v3.4.8 - Company Newsletter drafts and training history</summary>
+              <ul><li>PE Mail Generator fills the subject and formatted body in Torn's Company Newsletter editor.</li><li>Training history counts distinct actions logged in the same second, avoids duplicates on reimport, and preserves stored totals when exact history is incomplete.</li></ul>
+            </details>
+            <details>
               <summary>v3.4.7 - Torn Mail draft filling</summary>
               <ul><li>Pythagoras compose links fill the subject and formatted body for review before sending.</li><li>The bridge starts only on compose links carrying a draft, and Training Receipt popups open directly on those links.</li><li>Imported draft HTML retains supported formatting while removing unsupported markup.</li></ul>
             </details>
@@ -20481,6 +20502,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     },
 
     subjectElement() {
+      if (newsletterDraftPage) return document.querySelector('#sendNewsletter input[name="subject"]');
       const selectors = [
         'input.subject',
         'input[name="subject"]',
@@ -20496,6 +20518,12 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     },
 
     bodyElement() {
+      if (newsletterDraftPage) {
+        const element = document.querySelector('#sendNewsletter #companyNewsletter .mce-content-body[contenteditable="true"]');
+        if (!element) return null;
+        const editor = this.pageWindow().tinymce?.get?.(element.id);
+        return editor?.getBody?.() === element ? { element, editor } : null;
+      }
       const editor = this.activeTinyMceEditor();
       if (editor) {
         try {
@@ -20705,16 +20733,16 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     async install() {
       if (this.installed) return;
       this.installed = true;
-      this.installSendGuard();
+      if (messagesPage) this.installSendGuard();
       window.addEventListener('hashchange', () => this.consumePayload());
       await this.consumePayload();
     }
   };
 
-  if (!messagesPage) window.__PPCIS_UI = UI;
+  if (!messagesPage && !newsletterDraftPage) window.__PPCIS_UI = UI;
 
   async function boot() {
-    if (TornMailBridge.isMessagesPage()) {
+    if (messagesPage || newsletterDraftPage) {
       await TornMailBridge.install();
       return;
     }
