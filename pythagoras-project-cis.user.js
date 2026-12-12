@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pythagoras Project - CIS
 // @namespace    https://torn.com/
-// @version      3.4.8
+// @version      3.4.9
 // @downloadURL  https://update.greasyfork.org/scripts/580933/Pythagoras%20Project%20-%20CIS.user.js
 // @updateURL    https://update.greasyfork.org/scripts/580933/Pythagoras%20Project%20-%20CIS.meta.js
 // @description  Company Intelligence System for Torn company training, staff, analytics, and local reporting.
@@ -63,7 +63,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     ownerUserId: '4022159',
     testimonialThreadId: '16558556',
     testimonialThreadUrl: 'https://www.torn.com/forums.php#/p=threads&f=67&t=16558556&b=0&a=0',
-    version: '3.4.8',
+    version: '3.4.9',
     greasyForkScriptId: 580933,
     greasyForkApiUrl: 'https://api.greasyfork.org/en/scripts/580933.json',
     greasyForkPageUrl: 'https://greasyfork.org/en/scripts/580933-pythagoras-project-cis',
@@ -1802,12 +1802,23 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
           wrongGender: numberFrom(raw, 'wrongGender', 'wrong_gender'),
           addiction: Utils.num(raw.addiction, null),
           inactivity: Utils.num(raw.inactivity, null),
+          inactiveDays: numberFrom(raw, 'inactiveDays', 'inactive_days'),
           wage: Utils.num(raw.wage, null),
           source: String(raw.source || 'torn-company-employees').trim() || 'torn-company-employees'
         };
         const key = `${date}:${userId}`;
         const existing = byEmployeeDay.get(key);
-        if (!existing || Utils.dateTimestamp(row.observedAt) >= Utils.dateTimestamp(existing.observedAt)) byEmployeeDay.set(key, row);
+        if (!existing) {
+          byEmployeeDay.set(key, row);
+          return;
+        }
+        const latest = Utils.dateTimestamp(row.observedAt) >= Utils.dateTimestamp(existing.observedAt) ? row : existing;
+        const inactiveDays = [existing.inactiveDays, row.inactiveDays].filter(Number.isFinite);
+        const older = latest === row ? existing : row;
+        byEmployeeDay.set(key, Object.assign({}, latest, {
+          addiction: latest.addiction ?? older.addiction,
+          inactiveDays: inactiveDays.length ? Math.max(...inactiveDays) : null
+        }));
       });
       return Array.from(byEmployeeDay.values()).sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.username).localeCompare(String(b.username)));
     },
@@ -2188,6 +2199,8 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       // Key verification belongs to this browser session. Never let an older
       // cloud snapshot replace a fresh identity check on another device.
       delete copy.settings.keyInfo;
+      delete copy.settings.sponsoredPayrollByIdentity;
+      delete copy.settings.sponsoredPayroll;
       return copy;
     },
     syncCacheTtlMs() {
@@ -3048,6 +3061,8 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       next.entitlement = Store.merge(next.entitlement || {}, response.entitlement || response.license || {});
       next.settings = Store.merge(next.settings || {}, settings);
       next = Store.applyProfile(next, localProfile);
+      if (settings.sponsoredPayroll) SponsoredPayroll.acceptWorkspace(next, settings.sponsoredPayroll);
+      delete next.settings.sponsoredPayroll;
       if (verifiedKeyInfo.lastChecked) {
         next.settings.keyInfo = Store.merge(Utils.clone(DEFAULTS.settings.keyInfo), verifiedKeyInfo);
       }
@@ -4342,6 +4357,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         const action = employee.last_action || employee.lastAction || {};
         const actionTimestamp = Utils.int(action.timestamp || employee.last_action_timestamp || employee.last_action, 0);
         const effectiveness = Company.effectiveness(employee);
+        const inactiveDays = Utils.num(employee.inactive_days ?? employee.days_inactive ?? employee.inactiveDays, null);
         const stats = employee.stats && typeof employee.stats === 'object' ? employee.stats : {};
         const position = employee.position && typeof employee.position === 'object' ? employee.position : null;
         return {
@@ -4354,7 +4370,8 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
           end: Utils.num(employee.end || employee.endurance || employee.END || stats.endurance, 0),
           merits: Utils.int(employee.merits || (employee.effectiveness && employee.effectiveness.merits), 0),
           addiction: Math.abs(Utils.num(employee.addiction || employee.addiction_penalty || effectiveness.details.addiction, 0)),
-          inactiveDays: Utils.int(employee.inactive_days || employee.days_inactive || employee.inactiveDays, 0),
+          inactiveDays: inactiveDays ?? 0,
+          inactiveDaysKnown: inactiveDays !== null,
           wage: Utils.num(employee.wage, 0),
           wageFromApi: Object.prototype.hasOwnProperty.call(employee, 'wage'),
           effectiveness,
@@ -7512,6 +7529,150 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
     }
   };
 
+  const SponsoredPayroll = {
+    fields: { sponsoredShare: 'share', sponsoredAddiction: 'addictionRate', sponsoredInactivity: 'inactivityRate',
+      sponsoredInactiveDays: 'inactivityDays', sponsoredSettledIn: 'includeSettledIn' },
+    settings(state) {
+      const saved = (state.settings.sponsoredPayrollByIdentity || {})[CompanyInsights.goalsKey(state)] || {};
+      return {
+        share: Utils.percent(saved.share, 80),
+        addictionRate: Utils.percent(saved.addictionRate, 0.25),
+        inactivityRate: Utils.percent(saved.inactivityRate, 10),
+        // The original draft defaulted an unset threshold to one day.
+        inactivityDays: saved.inactivityDays === 1 && !saved.inactivityDaysConfigured
+          ? 3 : Math.max(1, Math.trunc(Utils.num(saved.inactivityDays, 3))),
+        inactivityDaysConfigured: saved.inactivityDaysConfigured === true,
+        includeSettledIn: saved.includeSettledIn !== false,
+        plan: saved.plan || null
+      };
+    },
+    save(state, settings) {
+      const key = CompanyInsights.goalsKey(state);
+      if (!key) return;
+      state.settings.sponsoredPayrollByIdentity = Object.assign({}, state.settings.sponsoredPayrollByIdentity, { [key]: settings });
+    },
+    rules(settings) {
+      const { share, addictionRate, inactivityRate, inactivityDays, includeSettledIn } = settings;
+      return { share, addictionRate, inactivityRate, inactivityDays, includeSettledIn };
+    },
+    acceptWorkspace(state, payroll) {
+      if (!payroll?.rules) return;
+      SponsoredPayroll.save(state, { ...SponsoredPayroll.rules(payroll.rules), inactivityDaysConfigured: true,
+        workspaceSynced: true, plan: payroll.plan || null });
+    },
+    weekEnd(at) {
+      const day = Utils.tctWorkingDayKey(at);
+      return Utils.addDays(day, -new Date(`${day}T00:00:00Z`).getUTCDay());
+    },
+    nextWeekClose(at) {
+      return Date.parse(`${Utils.addDays(SponsoredPayroll.weekEnd(at), 7)}T18:10:00Z`);
+    },
+    isSponsored(person) {
+      return String(person.contractType || '').trim().toLowerCase() === 'sponsored';
+    },
+    roster(state) {
+      return (state.staff.current || []).filter((person) => /^\d+$/.test(String(person.id)) && SponsoredPayroll.isSponsored(person));
+    },
+    fullWeek(hireTime, start) {
+      const cutoff = Utils.dateTimestamp(`${Utils.addDays(start, -1)}T18:10:00Z`);
+      return hireTime ? hireTime <= cutoff : null;
+    },
+    performance(dates, roster, history, settings) {
+      const snapshots = new Map(Store.normaliseEmployeeDailyHistory(history).map((row) => [`${row.date}:${row.userId}`, row]));
+      return roster.map((person) => {
+        const hiredAt = Company.employmentStart(person);
+        const hireTime = Utils.dateTimestamp(hiredAt);
+        const hireDate = hireTime ? Utils.tctCompanyDayKey(hireTime * 1000) : '';
+        const recordedDates = dates.filter((date) => snapshots.has(`${date}:${person.id}`));
+        const employedDates = dates.filter((date) => !hireDate || date >= hireDate);
+        const observed = recordedDates.filter((date) => !hireDate || date >= hireDate)
+          .map((date) => snapshots.get(`${date}:${person.id}`));
+        const contribution = observed.reduce((sum, row) => sum + (row.workingStats || 0) + (row.merits || 0)
+          + (row.book || 0) + (settings.includeSettledIn ? (row.settledIn || 0) : 0), 0);
+        const addiction = observed.reduce((sum, row) => sum + Math.abs(row.addiction || 0), 0);
+        const reportedImpact = observed.map((row) => row.inactivity).filter(Number.isFinite);
+        const inactivityImpact = reportedImpact.length ? Math.min(...reportedImpact) : null;
+        const recordedDays = observed.map((row) => row.inactiveDays).filter(Number.isFinite);
+        const longest = recordedDays.length ? Math.max(...recordedDays) : null;
+        const thresholdReached = longest !== null && longest >= settings.inactivityDays;
+        // Torn's inactivity debuff starts after the first inactive day. A zero
+        // debuff on a positive EE snapshot rules out a 3+ day streak at that
+        // observation. Older records cannot tell us the exact day count.
+        const inactivityFromImpact = observed.filter((row) => !Number.isFinite(row.inactiveDays)
+          && settings.inactivityDays >= 3 && row.inactivity === 0 && row.efficiency >= 10).length;
+        const missingInactivity = observed.length - recordedDays.length - inactivityFromImpact;
+        const missingContribution = observed.filter((row) => !Number.isFinite(row.workingStats)).length;
+        const missingAddiction = observed.filter((row) => !Number.isFinite(row.addiction)).length;
+        const complete = employedDates.length > 0 && observed.length === employedDates.length && !missingContribution
+          && (!settings.addictionRate || !missingAddiction)
+          && (!settings.inactivityRate || thresholdReached || !missingInactivity);
+        const addictionCut = Math.min(100, addiction * settings.addictionRate);
+        const inactivityCut = thresholdReached ? settings.inactivityRate : 0;
+        return { id: String(person.id), name: person.name, hireTime, contribution, addiction, longest, addictionCut, inactivityCut,
+          complete, observed: recordedDates.length, expected: dates.length, recordedDates,
+          employedRecords: observed.length, hireEstimated: person.payrollHireEstimated === true,
+          missingContribution, missingAddiction, missingInactivity, inactivityFromImpact, inactivityImpact,
+          inactivityEnabled: settings.inactivityRate > 0,
+          inactivityThreshold: settings.inactivityDays };
+      });
+    },
+    calculate(end, roster, history, costs, settings) {
+      const start = Utils.addDays(end, -6);
+      const dates = Array.from({ length: 7 }, (_, index) => Utils.addDays(start, index));
+      const costsByDate = new Map(costs.map((row) => [row.date, row]));
+      const missingCosts = dates.filter((date) => {
+        const row = costsByDate.get(date);
+        return !row || !row.hasReport || !row.adBudgetKnown || !row.restockCostKnown || !Number.isFinite(row.otherWages);
+      });
+      const net = missingCosts.length ? null : dates.reduce((sum, date) => {
+        const row = costsByDate.get(date);
+        return sum + row.income - row.adBudget - row.restockCost - row.otherWages;
+      }, 0);
+      const pool = net === null ? null : Math.floor(Math.max(0, net) * settings.share / 100);
+      const rows = SponsoredPayroll.performance(dates, roster, history, settings).map((row) => ({
+        ...row, fullWeek: SponsoredPayroll.fullWeek(row.hireTime, start)
+      }));
+      const eligible = rows.filter((row) => row.fullWeek !== false);
+      const totalPoints = eligible.reduce((sum, row) => sum + Math.max(0, row.contribution), 0);
+      const shareKnown = pool !== null && totalPoints > 0 && eligible.every((row) => row.employedRecords === 7 && !row.missingContribution);
+      if (shareKnown) eligible.forEach((row) => {
+        row.share = pool * Math.max(0, row.contribution) / totalPoints;
+        if (row.fullWeek && row.complete) row.daily = SponsoredPayroll.dailyRate(row);
+      });
+      const rules = SponsoredPayroll.rules(settings);
+      return SponsoredPayroll.totals({ start, end, net, pool, missingCosts, rows, rules, hasSundayReport: costsByDate.get(end)?.hasReport === true });
+    },
+    dailyRate(row) {
+      const deduction = Math.min(100, row.addictionCut + row.inactivityCut);
+      return Math.floor(row.share * (100 - deduction) / 700);
+    },
+    totals(plan) {
+      const allocated = plan.rows.filter((row) => Number.isFinite(row.daily));
+      const pending = plan.rows.filter((row) => Number.isFinite(row.share) && !Number.isFinite(row.daily));
+      const reserved = pending.reduce((sum, row) => sum + Math.floor(row.share), 0);
+      const ready = allocated.length > 0;
+      const retained = ready ? Math.max(0, plan.net) - reserved - allocated.reduce((sum, row) => sum + 7 * row.daily, 0) : null;
+      return { ...plan, ready, reserved, retained };
+    },
+    resume(plan, roster, history) {
+      if (!plan.rules) return plan;
+      const dates = Array.from({ length: 7 }, (_, index) => Utils.addDays(plan.start, index));
+      const current = new Map(SponsoredPayroll.performance(dates, roster, history, plan.rules).map((row) => [row.id, row]));
+      const rows = plan.rows.map((row) => {
+        const fresh = current.get(row.id);
+        if (!fresh) return row;
+        const unresolved = Number.isFinite(row.share) && !Number.isFinite(row.daily);
+        if (!unresolved) return { ...row, observed: fresh.observed, expected: fresh.expected, recordedDates: fresh.recordedDates,
+          inactivityImpact: row.inactivityImpact ?? fresh.inactivityImpact };
+        const fullWeek = row.fullWeek ?? SponsoredPayroll.fullWeek(fresh.hireTime, plan.start);
+        const updated = { ...fresh, fullWeek, contribution: row.contribution, share: fullWeek === false ? undefined : row.share };
+        if (fullWeek && updated.complete) updated.daily = SponsoredPayroll.dailyRate(updated);
+        return updated;
+      });
+      return SponsoredPayroll.totals({ ...plan, rows });
+    }
+  };
+
   const Reports = {
     fullState(state) {
       return JSON.stringify(state, null, 2);
@@ -8110,6 +8271,8 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       console.info('[Pythagoras Project - CIS] Startup timings (ms)', UI.startupTimings);
       UI.scheduleTrainingHighlight();
       window.addEventListener('hashchange', UI.scheduleTrainingHighlight);
+      if (!standalonePopup) UI.bindSponsoredPayroll();
+      UI.seedSponsoredPayrollWorkspace();
       window.addEventListener('resize', UI.ensureBounds);
       if (UI.isStandalonePopup()) UI.watchPopupContext();
       UI.checkForUpdates();
@@ -8121,6 +8284,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
 
     render(root, doc) {
       UI.hideTooltip();
+      clearTimeout(root.__ppSponsoredPayrollTimer);
       (root.__ppcisRowObservers || []).forEach((observer) => observer.disconnect());
       root.__ppcisRowObservers = [];
       UI.renderMemo = {};
@@ -8160,6 +8324,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       UI.bindEffectivenessTooltips(root);
       UI.bindTimelinePaging(root);
       UI.bindRowBatches(root);
+      UI.scheduleSponsoredPayrollRollover(root);
       if (!isPopup && !isPopupBadge) {
         UI.observeRootBounds();
         setTimeout(UI.ensureBounds, 0);
@@ -12869,8 +13034,242 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
           ${UI.field('Inactivity penalty %', `<input class="pp-input" type="number" step="any" name="inactivityPenaltyPercent" inputmode="decimal" value="${Utils.esc(state.settings.wage.inactivityPenaltyPercent)}">`)}
           ${UI.field('Inactive days', `<input class="pp-input" type="number" step="any" name="inactiveDaysThreshold" inputmode="decimal" value="${Utils.esc(state.settings.wage.inactiveDaysThreshold)}">`)}
           ${UI.wageRoleCalculator()}
+          ${UI.sponsoredPayrollPanel()}
         </form></div>
       </section>${UI.wageRoiPanel()}</div>`;
+    },
+
+    sponsoredPayrollRoster(state) {
+      return SponsoredPayroll.roster(state).map((person) => {
+        const stored = Utils.dateTimestamp(Company.employmentStart(person));
+        const joins = (Array.isArray(person.hireHistory) ? person.hireHistory : []).map((row) => Utils.dateTimestamp(row.at));
+        const lastHire = Timeline.personEventTimestamp(state, person, ['hire'], 'last');
+        const confirmed = Math.max(stored, lastHire, ...joins);
+        if (confirmed) return { ...person, hiredAt: confirmed };
+        const observedAt = Utils.dateTimestamp(person.currentRosterObservedAt);
+        const days = Utils.int(person.daysInCompany, 0);
+        if (!observedAt || days < 1) return person;
+        const observedDay = Utils.tctWorkingDayKey(observedAt * 1000);
+        return { ...person, hiredAt: Utils.addDays(observedDay, 1 - days), payrollHireEstimated: true };
+      });
+    },
+
+    sponsoredPayrollPlan(at, resolvePending = false) {
+      const state = UI.state;
+      const settings = SponsoredPayroll.settings(state);
+      const end = SponsoredPayroll.weekEnd(at);
+      const roster = UI.sponsoredPayrollRoster(state);
+      if (settings.plan && settings.plan.rules && settings.plan.end === end) {
+        return resolvePending ? SponsoredPayroll.resume(settings.plan, roster, state.staff.efficiencyHistory) : settings.plan;
+      }
+      if (!roster.length) return SponsoredPayroll.calculate(end, [], [], [], settings);
+      const start = Utils.addDays(end, -6);
+      const reports = UI.reportDailyRows().filter((row) => row.date >= start && row.date <= end && row.hasReport);
+      const saved = new Map(Store.normaliseOperatingCostHistory(state.company.operatingCostHistory).map((row) => [row.date, row]));
+      const staff = UI.balanceStaffPool();
+      const stock = Company.restockCosts(state);
+      const costs = reports.map((report) => {
+        const date = report.date;
+        const observedAd = UI.balanceAdBudgetOn(date);
+        const savedCost = saved.get(date);
+        const adBudget = observedAd ?? (savedCost && savedCost.adBudgetKnown ? savedCost.adBudget : null);
+        const wages = staff.filter((person) => !SponsoredPayroll.isSponsored(person) && UI.balancePersonActiveOn(person, date))
+          .map((person) => UI.balancePersonWageOn(person, date));
+        return { ...report, ...Company.restockCostOn(date, stock), adBudget, adBudgetKnown: adBudget !== null,
+          otherWages: wages.includes(null) ? null : wages.reduce((sum, wage) => sum + wage, 0) };
+      });
+      return SponsoredPayroll.calculate(end, roster, state.staff.efficiencyHistory, costs, settings);
+    },
+
+    sponsoredPayrollPanel() {
+      const settings = SponsoredPayroll.settings(UI.state);
+      return `<div class="pp-field span-6"><h3>Sponsored payroll</h3>
+        <p class="pp-note">Daily sync tracks contribution and deductions. The Sunday report sets the next week's pay. The pool uses completed income less advertising, stock purchases, and other employees' wages.</p></div>
+        ${UI.field('Sponsored share %', `<input class="pp-input" data-sponsored-setting name="sponsoredShare" type="number" min="0" max="100" step="0.01" value="${settings.share}">`)}
+        ${UI.field('Addiction deduction % per point', `<input class="pp-input" data-sponsored-setting name="sponsoredAddiction" type="number" min="0" max="100" step="0.01" value="${settings.addictionRate}">`)}
+        ${UI.field('Inactivity threshold (days)', `<input class="pp-input" data-sponsored-setting name="sponsoredInactiveDays" type="number" min="1" step="1" value="${settings.inactivityDays}">`)}
+        <div class="pp-field span-3" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.25fr);align-items:start;gap:10px">
+          ${UI.field('Inactivity deduction %', `<input class="pp-input" data-sponsored-setting name="sponsoredInactivity" type="number" min="0" max="100" step="0.01" value="${settings.inactivityRate}">`)}
+          ${UI.field('Count Settled in', `<span class="pp-checkline"><input type="checkbox" data-sponsored-setting name="sponsoredSettledIn" ${settings.includeSettledIn ? 'checked' : ''}></span>`)}
+          <span class="pp-checkline" style="align-self:end;white-space:normal">
+            <button type="button" class="pp-btn" style="white-space:normal" data-action="fill-sponsored-payroll">Fill sponsored wages</button>
+          </span>
+        </div>
+        <div class="pp-field span-6" data-sponsored-payroll-preview>${UI.sponsoredPayrollPreview()}</div>`;
+    },
+
+    refreshSponsoredPayrollPreview(root) {
+      const preview = root?.querySelector('[data-sponsored-payroll-preview]');
+      if (!preview) return;
+      preview.innerHTML = UI.sponsoredPayrollPreview();
+      UI.applyPrivacy(preview);
+    },
+
+    refreshSponsoredPayrollSettings() {
+      const form = UI.currentRoot()?.querySelector('[data-wage-form]');
+      if (!form) return;
+      const settings = SponsoredPayroll.settings(UI.state);
+      for (const [name, key] of Object.entries(SponsoredPayroll.fields)) {
+        const input = form.elements.namedItem(name);
+        if (!input) continue;
+        if (input.type === 'checkbox') input.checked = settings[key];
+        else input.value = String(settings[key]);
+      }
+      UI.refreshSponsoredPayrollPreview(form);
+    },
+
+    async requestSponsoredPayroll(state, payload) {
+      const key = CompanyInsights.goalsKey(state);
+      const result = await Store.cisCompanyApi(state, '/sync/sponsored-payroll', payload, 30000);
+      if (UI.state !== state || CompanyInsights.goalsKey(state) !== key) throw new Error('The company workspace changed.');
+      if (!result?.ok || !result.payroll?.rules) throw new Error(result?.reason || 'The company payroll could not be loaded.');
+      SponsoredPayroll.acceptWorkspace(state, result.payroll);
+      Store.saveProfile(state);
+      return result.payroll;
+    },
+
+    async seedSponsoredPayrollWorkspace() {
+      const state = UI.state;
+      const key = CompanyInsights.goalsKey(state);
+      const existing = state.settings.sponsoredPayrollByIdentity?.[key];
+      if (!existing || existing.workspaceSynced || !Store.canUseCloudWorkspace(state)) return;
+      const saved = SponsoredPayroll.settings(state);
+      const save = UI.requestSponsoredPayroll(state, { initialRules: SponsoredPayroll.rules(saved), initialPlan: saved.plan });
+      UI.sponsoredPayrollWrite = save;
+      try {
+        await save;
+        if (UI.sponsoredPayrollWrite === save) UI.refreshSponsoredPayrollSettings();
+      } catch (error) {
+        console.warn('[Pythagoras Project - CIS] Could not sync saved sponsored payroll settings.', error);
+      } finally {
+        if (UI.sponsoredPayrollWrite === save) UI.sponsoredPayrollWrite = null;
+      }
+    },
+
+    async editSponsoredPayrollSetting(input) {
+      const state = UI.state;
+      const key = SponsoredPayroll.fields[input.name];
+      const identity = CompanyInsights.goalsKey(state);
+      if (!key || !identity) return;
+      const settings = SponsoredPayroll.settings(state);
+      const value = key === 'includeSettledIn' ? input.checked
+        : (key === 'inactivityDays' ? Math.max(1, Math.trunc(Utils.num(input.value, settings[key]))) : Utils.percent(input.value, settings[key]));
+      input[input.type === 'checkbox' ? 'checked' : 'value'] = value;
+      SponsoredPayroll.save(state, { ...settings, [key]: value, inactivityDaysConfigured: true });
+      Store.saveProfile(state);
+      UI.refreshSponsoredPayrollPreview(input.closest('[data-wage-form]'));
+      if (!Store.canUseCloudWorkspace(state)) {
+        UI.toast('Payroll settings saved on this device. Connect the company workspace to share them.');
+        return;
+      }
+      const previous = UI.sponsoredPayrollWrite || Promise.resolve();
+      const save = previous.catch(() => {}).then(() => {
+        if (UI.state !== state || CompanyInsights.goalsKey(state) !== identity) return;
+        return UI.requestSponsoredPayroll(state, { initialRules: SponsoredPayroll.rules(settings), rulePatch: { [key]: value } });
+      });
+      UI.sponsoredPayrollWrite = save;
+      try {
+        await save;
+        if (UI.sponsoredPayrollWrite === save && UI.state === state) UI.refreshSponsoredPayrollSettings();
+      } catch (error) {
+        UI.toast(`Payroll settings could not sync to the company workspace. ${error.message}`);
+      } finally {
+        if (UI.sponsoredPayrollWrite === save) UI.sponsoredPayrollWrite = null;
+      }
+    },
+
+    scheduleSponsoredPayrollRollover(root, now = Date.now()) {
+      if (!root.querySelector('[data-sponsored-payroll-preview]')) return;
+      root.__ppSponsoredPayrollTimer = setTimeout(() => {
+        if (!root.isConnected) return;
+        UI.renderMemo = {};
+        UI.refreshSponsoredPayrollPreview(root);
+        UI.scheduleSponsoredPayrollRollover(root);
+      }, SponsoredPayroll.nextWeekClose(now) - now);
+    },
+
+    sponsoredPayrollPreview() {
+      if (!CompanyInsights.goalsKey(UI.state)) return '<p class="pp-note">Sync your company profile to set up sponsored payroll.</p>';
+      const plan = UI.sponsoredPayrollPlan();
+      if (!plan.rows.length) return '<p class="pp-note">Mark staff as Sponsored in their staff cards to include them.</p>';
+      const roster = new Set(SponsoredPayroll.roster(UI.state).map((person) => String(person.id)));
+      const live = new Map(UI.state.company.profile.employees.filter((person) => person.wageFromApi).map((person) => [String(person.id), person.wage]));
+      const budget = plan.net === null ? 'Waiting for reports or verified advertising, stock and wage costs.'
+        : `Profit before sponsored pay ${Utils.money(plan.net)} · Sponsored pool ${Utils.money(plan.pool)}${plan.reserved ? ` · Pending shares ${Utils.money(plan.reserved)}` : ''}${plan.retained === null ? '' : ` · Company retains ${Utils.money(plan.retained)}`}`;
+      const stage = plan.frozen ? 'Rates prepared' : (plan.hasSundayReport === false ? 'Waiting for Sunday report' : 'Weekly preview');
+      return `<p>${Utils.esc(plan.start)} to ${Utils.esc(plan.end)} · ${stage}</p>
+        <p>${budget}</p>
+        ${plan.missingCosts.length ? `<p class="pp-note">Incomplete operating figures for ${Utils.esc(plan.missingCosts.join(', '))}.</p>` : ''}
+        <div style="overflow-x:auto"><table class="pp-table">
+          <thead><tr><th>Employee</th><th>Daily records</th><th>Contribution</th><th>Addiction</th><th>Inactivity</th><th>Pool share</th><th>Current pay</th><th>New daily pay</th></tr></thead>
+          <tbody>${plan.rows.map((row) => `<tr><td>${Utils.esc(row.name || row.id)}</td>
+            <td>${UI.sponsoredPayrollCoverage(row)}</td>
+            <td>${row.contribution}${UI.sponsoredPayrollMissing(row.missingContribution)}</td>
+            <td>${row.addiction} pts (${Math.round(row.addictionCut * 100) / 100}%)${UI.sponsoredPayrollMissing(row.missingAddiction)}</td>
+            <td>${UI.sponsoredPayrollInactivity(row, true)}</td><td>${row.share === undefined ? '—' : Utils.money(row.share)}</td>
+            <td>${live.has(row.id) ? Utils.money(live.get(row.id)) : '—'}</td>
+            <td>${!roster.has(row.id) ? 'Ineligible' : UI.sponsoredPayrollRateLabel(row)}</td></tr>`).join('')}</tbody></table></div>
+        <p class="pp-note">Daily records count snapshots within the dates shown above. Sponsored pay requires a full company week. Employee Efficiency can show a different date range.</p>
+        ${plan.ready ? '<p class="pp-note">On Torn Employees, click Fill sponsored wages to prepare the available rates, then review and click Submit Changes.</p>' : ''}
+        ${UI.sponsoredPayrollTracking(plan.end)}`;
+    },
+
+    sponsoredPayrollRecordCount(row) {
+      return `${row.observed}/${row.expected}`;
+    },
+
+    sponsoredPayrollCoverage(row) {
+      const detail = row.recordedDates && row.recordedDates.length ? `Stored dates ${row.recordedDates.join(', ')}`
+        : (row.observed ? 'Stored dates unavailable' : 'No daily snapshots in this period');
+      return `<span title="${Utils.esc(detail)}">${UI.sponsoredPayrollRecordCount(row)}</span>`;
+    },
+
+    sponsoredPayrollRateLabel(row) {
+      if (row.fullWeek === false) {
+        const detail = row.hireTime ? `<br><small>${row.hireEstimated ? 'Estimated hire' : 'Hire date'} ${Utils.dayKey(row.hireTime)}</small>` : '';
+        return `Joined during the week${detail}`;
+      }
+      if (row.fullWeek === null) return 'Hire date unavailable';
+      return Number.isFinite(row.daily) ? Utils.money(row.daily) : 'Pending';
+    },
+
+    sponsoredPayrollMissing(count) {
+      return count ? `<br><small>${count} daily ${count === 1 ? 'value' : 'values'} missing</small>` : '';
+    },
+
+    sponsoredPayrollInactivity(row, showCut) {
+      const hasRecordedDays = Number.isFinite(row.longest);
+      const impact = row.inactivityImpact < 0 ? `−${Math.abs(row.inactivityImpact)} EE` : '';
+      const uncertainDays = row.missingInactivity || row.inactivityFromImpact;
+      const measured = hasRecordedDays && (row.longest || !uncertainDays);
+      const below = row.inactivityFromImpact && !row.missingInactivity && (!hasRecordedDays || row.longest < row.inactivityThreshold);
+      const days = below ? `<${row.inactivityThreshold} d`
+        : (measured ? `${uncertainDays ? '≥' : ''}${row.longest} d` : impact);
+      const deduction = row.missingInactivity && !row.inactivityCut && row.inactivityEnabled !== false ? 'Pending' : `${row.inactivityCut}%`;
+      const label = [days, showCut && (days || row.missingInactivity) ? deduction : ''].filter(Boolean).join(' · ')
+        || (row.missingInactivity ? 'Unknown' : '—');
+      const details = [
+        impact ? `Largest Torn inactivity impact ${impact}` : '',
+        row.inactivityFromImpact ? `Zero Torn inactivity impact on ${row.inactivityFromImpact} archived ${row.inactivityFromImpact === 1 ? 'day' : 'days'}` : '',
+        row.missingInactivity ? `${row.missingInactivity} daily ${row.missingInactivity === 1 ? 'value' : 'values'} missing` : ''
+      ].filter(Boolean).join(' · ');
+      return `<span${details ? ` title="${Utils.esc(details)}"` : ''}>${Utils.esc(label)}</span>`;
+    },
+
+    sponsoredPayrollTracking(previousEnd) {
+      const day = Utils.tctWorkingDayKey();
+      const upcoming = Utils.addDays(previousEnd, 7);
+      const dates = Array.from({ length: 7 }, (_, index) => Utils.addDays(previousEnd, index + 1)).filter((date) => date <= day);
+      if (!dates.length) return '';
+      const rows = SponsoredPayroll.performance(dates, UI.sponsoredPayrollRoster(UI.state), UI.state.staff.efficiencyHistory,
+        SponsoredPayroll.settings(UI.state));
+      if (!rows.length) return '';
+      return `<details><summary>Daily tracking ${Utils.esc(dates[0])} to ${Utils.esc(dates[dates.length - 1])} · Review ${Utils.esc(upcoming)}</summary>
+        <div style="overflow-x:auto"><table class="pp-table"><thead><tr><th>Employee</th><th>Tracked days</th><th>Contribution</th><th>Addiction points</th><th>Longest inactive streak</th></tr></thead>
+        <tbody>${rows.map((row) => `<tr><td>${Utils.esc(row.name || row.id)}</td><td>${UI.sponsoredPayrollCoverage(row)}</td>
+          <td>${row.contribution}${UI.sponsoredPayrollMissing(row.missingContribution)}</td>
+          <td>${row.addiction}${UI.sponsoredPayrollMissing(row.missingAddiction)}</td>
+          <td>${UI.sponsoredPayrollInactivity(row, false)}</td></tr>`).join('')}</tbody></table></div></details>`;
     },
 
     wageRoiRows() {
@@ -13997,6 +14396,8 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         const effectiveness = Company.effectiveness(person || {});
         const details = effectiveness.details || {};
         if (!/^\d+$/.test(userId) || !Object.keys(details).length) return null;
+        const lastAction = Utils.int(person.lastActionTimestamp, 0);
+        const inactiveDays = person.inactiveDaysKnown === false ? null : Utils.num(person.inactiveDays, null);
         return {
           date,
           historyDate: date,
@@ -14014,6 +14415,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
           wrongGender: Utils.num(details.wrong_gender, null),
           addiction: Utils.num(details.addiction, null),
           inactivity: Utils.num(details.inactivity, null),
+          inactiveDays: inactiveDays ?? (lastAction ? Math.max(0, Math.floor((Utils.dateTimestamp(at) - lastAction) / 86400)) : null),
           wage: person.wageFromApi ? Utils.num(person.wage, 0) : null,
           periodLabel: 'working-day-start-date',
           source: 'torn-company-employees'
@@ -14801,6 +15203,10 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
         <div class="pp-content">
           <div class="pp-changelog">
             <details open>
+              <summary>v3.4.9 - Weekly sponsored payroll</summary>
+              <ul><li>Wage system tracks daily sponsored performance and calculates Sunday wages for staff who worked the full company week.</li><li>The payroll preview counts snapshots within the displayed period and shows hire-date eligibility separately. It also flags missing daily values and uses archived inactivity evidence where it can establish the wage threshold.</li><li>Fill sponsored wages prepares available rates in Torn's Employees form and reserves shares with unresolved deductions. Review the amounts, then use Torn's Submit Changes.</li></ul>
+            </details>
+            <details>
               <summary>v3.4.8 - Company Newsletter drafts and training history</summary>
               <ul><li>PE Mail Generator fills the subject and formatted body in Torn's Company Newsletter editor.</li><li>Training history counts distinct actions logged in the same second, avoids duplicates on reimport, and preserves stored totals when exact history is incomplete.</li></ul>
             </details>
@@ -15474,6 +15880,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       const action = button.dataset.action;
       const id = button.dataset.id;
       if (action === 'save-company-goals') { UI.saveCompanyGoals(UI.currentRoot()); return; }
+      if (action === 'fill-sponsored-payroll') { UI.fillSponsoredPayrollFromWage(button); return; }
       if (UI.runSyncAction(action, button)) {
         event.preventDefault();
         return;
@@ -15662,6 +16069,7 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       if (wageForm) {
         UI.readWageSettings(wageForm);
         Store.saveProfile(UI.state);
+        if (event.target.matches('[data-sponsored-setting]')) UI.editSponsoredPayrollSetting(event.target);
       }
       if (event.target.closest('[data-report-section]')) UI.readReportSections(UI.currentRoot());
       const staffPicker = event.target.closest('[data-staff-picker]');
@@ -17705,14 +18113,206 @@ Unauthorized copying, modification, redistribution, or commercial use is prohibi
       return wins;
     },
 
-    isTrainingEmployeesWindow(win) {
+    ownedTornCompanyPage(win) {
       try {
-        const loc = win.location;
-        const companyPage = /\/companies\.php/i.test(loc.href || '') && /step=your/i.test(loc.search || '') && /type=1/i.test(loc.search || '');
-        return companyPage && (/option=employees/i.test(loc.hash || '') || UI.tornCompanyTabActive(win, 'employees'));
+        const page = new URL(win.location.href);
+        return page.origin === 'https://www.torn.com' && page.pathname === '/companies.php' && page.searchParams.get('step') === 'your'
+          ? page : null;
       } catch (error) {
-        return false;
+        return null;
       }
+    },
+
+    isTrainingEmployeesWindow(win) {
+      const page = UI.ownedTornCompanyPage(win);
+      return !!page && (/(?:^#\/?|&)option=employees(?:&|$)/i.test(page.hash) || UI.tornCompanyTabActive(win, 'employees'));
+    },
+
+    sponsoredPayrollForm(doc) {
+      for (const form of doc.forms) {
+        const pay = Array.from(form.querySelectorAll('input[name$="pay"]')).filter((input) => /^\d+pay$/.test(input.name));
+        if (!pay.length) continue;
+        const submit = Array.from(form.querySelectorAll('button, input[type="submit"]')).find((button) =>
+          /^submit\s+changes$/i.test(String(button.textContent.trim() || button.value).trim()) && button.getClientRects().length);
+        if (submit) return { form, submit, pay };
+      }
+      return null;
+    },
+
+    activeSponsoredPayrollForm(win) {
+      return UI.isTrainingEmployeesWindow(win) && win.document.visibilityState === 'visible' && win.document.hasFocus()
+        ? UI.sponsoredPayrollForm(win.document) : null;
+    },
+
+    async fillSponsoredPayrollFromWage(button) {
+      const state = UI.state;
+      const identity = CompanyInsights.goalsKey(state);
+      const win = UI.tornPageWindow();
+      if (!UI.ownedTornCompanyPage(win)) {
+        UI.toast('Open your company management page to fill sponsored wages.');
+        return;
+      }
+      button.disabled = true;
+      try {
+        win.focus();
+        await Utils.sleep(0);
+        if (win.document.visibilityState !== 'visible' || !win.document.hasFocus()) {
+          UI.toast('Bring the Torn company tab to the foreground to fill sponsored wages.');
+          return;
+        }
+        if (!UI.isTrainingEmployeesWindow(win) && !UI.activateTornCompanyTab(win, 'employees')) {
+          win.location.hash = '/option=employees';
+        }
+        for (let attempt = 0; attempt < 80; attempt++) {
+          if (UI.state !== state || CompanyInsights.goalsKey(state) !== identity || !UI.ownedTornCompanyPage(win)
+            || win.document.visibilityState !== 'visible' || !win.document.hasFocus()) break;
+          const context = UI.activeSponsoredPayrollForm(win);
+          if (context) {
+            UI.toast(await UI.fillSponsoredPayroll(context, win, true));
+            return;
+          }
+          await Utils.sleep(100);
+        }
+        UI.toast('The Employees pay form is unavailable. Open Employees and click Fill sponsored wages again.');
+      } catch (error) {
+        UI.toast(error.message || 'Could not open the Employees pay form.');
+      } finally {
+        button.disabled = false;
+      }
+    },
+
+    bindSponsoredPayroll() {
+      const mount = () => {
+        if (!UI.isTrainingEmployeesWindow(window)) return;
+        const context = UI.sponsoredPayrollForm(document);
+        if (!context || context.form.querySelector('[data-pp-sponsored-fill]')) return;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = context.submit.className;
+        button.dataset.ppSponsoredFill = '1';
+        button.style.marginInlineStart = '0.5rem';
+        button.textContent = 'Fill sponsored wages';
+        const status = document.createElement('p');
+        status.setAttribute('role', 'status');
+        status.dataset.ppSponsoredFillStatus = '1';
+        button.addEventListener('click', async () => {
+          const active = UI.activeSponsoredPayrollForm(window);
+          if (!active || active.form !== context.form) return;
+          button.disabled = true;
+          status.textContent = 'Checking company payroll…';
+          try {
+            status.textContent = await UI.fillSponsoredPayroll(active);
+          } finally {
+            button.disabled = false;
+          }
+        });
+        context.submit.after(button, status);
+      };
+      mount();
+      window.addEventListener('hashchange', mount);
+      window.addEventListener('popstate', mount);
+      document.addEventListener('click', (event) => {
+        if (event.target.closest?.('[href="#employees"], [aria-controls="employees"]')) setTimeout(mount, 0);
+      });
+      UI.sponsoredPayrollObserver = new MutationObserver((records) => {
+        const formControls = 'form, input[name$="pay"], input[type="submit"], form button';
+        if (records.some((record) => Array.from(record.addedNodes).some((node) =>
+          node.nodeType === 1 && !node.closest(`#${APP.id}`) && (node.matches(formControls) || node.querySelector(formControls))))) mount();
+      });
+      UI.sponsoredPayrollObserver.observe(document.body, { subtree: true, childList: true });
+    },
+
+    async confirmSponsoredPayroll(state) {
+      if (!Store.canUseCloudWorkspace(state)) throw new Error('Connect the company workspace before filling sponsored wages.');
+      await UI.sponsoredPayrollWrite;
+      if (UI.state !== state) throw new Error('The company workspace changed.');
+      const saved = SponsoredPayroll.settings(state);
+      const rules = SponsoredPayroll.rules(saved);
+      let shared = await UI.requestSponsoredPayroll(state, { initialRules: rules });
+      const end = SponsoredPayroll.weekEnd();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const current = shared.plan?.end === end ? shared.plan : null;
+        const previous = !current && attempt === 0 && saved.plan?.end === end && saved.plan.hasSundayReport &&
+          JSON.stringify(SponsoredPayroll.rules(saved.plan.rules || {})) === JSON.stringify(SponsoredPayroll.rules(shared.rules)) ? saved.plan : null;
+        const candidate = previous || UI.sponsoredPayrollPlan(undefined, true);
+        if (current && !candidate.rows.some((row, index) => row.daily !== current.rows[index]?.daily ||
+          row.fullWeek !== current.rows[index]?.fullWeek)) return current;
+        if (!candidate.ready) return current;
+        shared = await UI.requestSponsoredPayroll(state, { prepare: candidate });
+        if (shared.plan?.end === end) return shared.plan;
+      }
+      throw new Error('The company workspace could not confirm the weekly rates. Refresh the payroll review and try again.');
+    },
+
+    async fillSponsoredPayroll(context, win = window, reveal = false) {
+      const state = UI.state;
+      const identity = Store.syncCacheIdentity(state);
+      const userId = PageData.userId();
+      const companyId = PageData.companyId();
+      if (!identity.userId || !identity.companyId || (userId && userId !== identity.userId)
+        || (companyId && companyId !== identity.companyId)) return 'Sync the current company in CIS before filling wages.';
+      try {
+        const plan = await UI.confirmSponsoredPayroll(state);
+        UI.refreshSponsoredPayrollSettings();
+        const active = UI.activeSponsoredPayrollForm(win);
+        if (UI.state !== state || !active || active.form !== context.form) return 'Return to the current Employees tab and click Fill sponsored wages again.';
+        if (!plan?.ready || plan.end !== SponsoredPayroll.weekEnd()) {
+          return 'No weekly rates are ready to fill. Check Wage system → Sponsored payroll for eligibility and missing values.';
+        }
+        return UI.stageSponsoredPayroll(active, plan, reveal);
+      } catch (error) {
+        return error.message || 'Could not confirm company payroll.';
+      }
+    },
+
+    stageSponsoredPayroll(context, plan, reveal = false) {
+      const state = UI.state;
+      const eligible = new Set(SponsoredPayroll.roster(state).map((person) => String(person.id)));
+      const rates = new Map(plan.rows.filter((row) => eligible.has(row.id) && row.fullWeek &&
+        Number.isSafeInteger(row.daily) && row.daily >= 0).map((row) => [row.id, row.daily]));
+      if (!rates.size) return 'There are no current sponsored employees in this payroll.';
+      const fields = new Map();
+      for (const input of context.pay) {
+        const id = input.name.slice(0, -3);
+        const visible = input.type === 'hidden' ? input.parentElement.querySelector('input[data-input-money-visible], input.employee-input-pay:not([type="hidden"])') : input;
+        fields.set(id, fields.has(id) ? null : { input, visible });
+      }
+      const changes = [];
+      const filled = new Map();
+      for (const [id, rate] of rates) {
+        const field = fields.get(id);
+        if (!field || field.input.disabled || !field.visible || field.visible.disabled
+          || field.visible.readOnly || !field.visible.getClientRects().length) continue;
+        filled.set(id, rate);
+        for (const input of new Set([field.input, field.visible])) changes.push({ input, rate, previous: input.value });
+      }
+      if (!filled.size) return 'None of the prepared Pay fields were available. Refresh Employees and check the CIS roster.';
+      const dirtyPosition = Array.from(context.form.querySelectorAll('select[name$="rank"]')).some((select) => {
+        const original = Array.from(select.options).find((option) => option.defaultSelected) || select.options[0];
+        return original && original.value !== select.value;
+      });
+      const otherPayEdits = [...fields].some(([id, field]) => field && !filled.has(id) &&
+        [field.input, field.visible].some((input) => input && Utils.num(input.value, null) !== Utils.num(input.defaultValue, null)));
+      const staged = changes.every(({ input, rate }) => {
+        input.value = String(rate);
+        return Utils.num(input.value, null) === rate;
+      });
+      if (!staged) {
+        changes.forEach(({ input, previous }) => { input.value = previous; });
+        return 'Torn did not accept a Pay value. The original amounts were restored.';
+      }
+      const total = [...filled.values()].reduce((sum, rate) => sum + rate, 0);
+      const skipped = eligible.size - filled.size;
+      const message = `Filled ${filled.size} sponsored Pay fields · ${Utils.money(total)}/day. ${skipped ? `${skipped} sponsored ${skipped === 1 ? 'row skipped' : 'rows skipped'}. ` : ''}${dirtyPosition || otherPayEdits
+        ? 'This form also has other pending changes. Review them before clicking Submit Changes.'
+        : 'Review the amounts, then click Submit Changes.'}`;
+      if (reveal) {
+        const status = context.form.querySelector('[data-pp-sponsored-fill-status]');
+        if (status) status.textContent = message;
+        if (UI.currentRoot()?.ownerDocument === context.form.ownerDocument && !UI.state.ui.minimized) UI.toggleMinimized();
+        context.submit.scrollIntoView({ block: 'nearest' });
+      }
+      return message;
     },
 
     tornCompanyTabActive(win, option) {
